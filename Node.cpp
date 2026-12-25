@@ -5,6 +5,7 @@
 #include <memory>
 #include <fstream>
 #include <iostream>
+#include <cstdlib>
 
 Node* Node::node = nullptr;
 Node::Node(char** argv) {
@@ -20,8 +21,11 @@ Node::Node(char** argv) {
     auto alice = fixture("alice.pem");
     auto bob = fixture("bob.pem");
     auto node2 = fixture("node2Wallet.pem");
+    std::optional<std::filesystem::path> journal;
+    if (const char* directory = std::getenv("PRAWNSTAR_DEVNET_DATA_DIR"); directory && *directory)
+        journal = directory;
     auto chain = std::make_unique<Blockchain>(genesis->walletPublicKey,
-        Ledger::Allocations{{exchange->address, protocol::developmentSupply}});
+        Ledger::Allocations{{exchange->address, protocol::developmentSupply}}, journal);
     std::unique_ptr<Wallet> own;
     if (port == 10001) own = std::move(genesis);
     else if (port == 10002) own = fixture("node2Wallet.pem");

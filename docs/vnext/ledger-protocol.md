@@ -47,7 +47,8 @@ JSON is transport only, not the source of consensus encoding. All amounts,
 fees, nonces, heights and timestamps are canonical unsigned decimal **strings**,
 not JSON numbers; no signs, fractions, leading zeroes (except "0"), exponent
 notation, numeric coercion or values above uint64 maximum. This avoids JS
-precision loss beyond 2^53. Unknown or missing fields are rejected. Exact
+precision loss beyond 2^53. Unknown, missing and duplicate wire fields are rejected; network and journal
+parsers bound JSON size and nesting. Exact
 canonical payload bytes are rebuilt locally before verification.
 
 ## Transition
@@ -79,7 +80,8 @@ the new state. No mempool data affects validation of an incoming block.
   atomic state, bounded synchronization, resource limits, key custody, peer
   lifecycle and consensus finality are subsequent milestones.
 - No network history import or public signed-transaction submission endpoint.
-  No recovery from signer equivocation, restart, or a conflicting valid block.
+  The optional local journal verifies restart replay; no recovery from
+  signer equivocation or a conflicting valid block.
 - Timestamp is committed and nondecreasing for blocks, but not a trusted
   external clock or finalized time policy.
 - Cryptographic encoding, key/signature canonicality, protocol rules and

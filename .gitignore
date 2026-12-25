@@ -18,3 +18,5 @@ build/
 console.log
 __pycache__/
 *.pyc
+
+.prawnstar-devnet-data/

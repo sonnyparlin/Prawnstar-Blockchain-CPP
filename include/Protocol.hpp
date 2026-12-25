@@ -5,6 +5,8 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <set>
+#include <vector>
 #include <nlohmann/json.hpp>
 
 namespace protocol {
@@ -47,6 +49,24 @@ inline std::uint64_t decimal(const nlohmann::json& value) {
     if (parsed.ec != std::errc{} || parsed.ptr != s.data() + s.size())
         throw std::invalid_argument("Invalid uint64 decimal");
     return result;
+}
+// Reject ambiguous duplicate JSON keys and excessively nested transport
+// before a transaction or block can reach the canonical binary/text encoder.
+inline nlohmann::json parseJson(std::string_view input) {
+    if (input.empty() || input.size() > 1024 * 1024)
+        throw std::invalid_argument("Invalid protocol JSON length");
+    std::vector<std::set<std::string>> objects;
+    using Event = nlohmann::json::parse_event_t;
+    auto callback = [&](int depth, Event event, nlohmann::json& parsed) {
+        if (depth > 16) throw std::invalid_argument("Excessive protocol JSON nesting");
+        if (event == Event::object_start) objects.emplace_back();
+        if (event == Event::key &&
+            (objects.empty() || !objects.back().insert(parsed.get<std::string>()).second))
+            throw std::invalid_argument("Duplicate protocol JSON key");
+        if (event == Event::object_end) objects.pop_back();
+        return true;
+    };
+    return nlohmann::json::parse(input.begin(), input.end(), callback);
 }
 inline std::string string(const nlohmann::json& obj, const char* key, std::size_t max) {
     const auto& s = obj.at(key).get_ref<const std::string&>();

@@ -344,15 +344,15 @@ void SocketCommunication::peerDiscoveryHandleMessage(nlohmann::json &j) {
 }
 
 void SocketCommunication::transactionHandler(const std::string& transactionString) {
-    node->handleTransaction(Transaction::fromJson(nlohmann::json::parse(transactionString)), false);
+    node->handleTransaction(Transaction::fromJson(protocol::parseJson(transactionString)), false);
 }
 
 void SocketCommunication::blockHandler(const std::string& data) {
-    node->handleBlock(Block::fromJson(nlohmann::json::parse(data)), false);
+    node->handleBlock(Block::fromJson(protocol::parseJson(data)), false);
 }
 
 void SocketCommunication::handleNodeMessage(const std::string& buffer) {
-    auto j = nlohmann::json::parse(buffer);
+    auto j = protocol::parseJson(buffer);
     auto message = j.at("Message");
     const auto messageType = message.at("Type").get<std::string>();
     if (messageType == "DISCOVERY")

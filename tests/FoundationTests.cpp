@@ -7,6 +7,7 @@
 #include <thread>
 #include <limits>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -92,6 +93,13 @@ void resign(Block& b, const Wallet& wallet) {
 }
 
 void ledgerTests() {
+    // Independently generated SHA-256 vectors (byte-length fields in Python).
+    Ledger vectorState("pv1" + std::string(64,'1'),
+        {{"pv1" + std::string(64,'2'),100},{"pv1" + std::string(64,'3'),20}});
+    require(vectorState.chainId() == "86ec1ce25b1b50e9000c77086096357fd59489a25a341cde8353ff197f99b030",
+            "independent genesis encoding golden vector");
+    require(vectorState.stateRoot() == "b19e709857452a4aa1ecc10de67eb39890d876e6d8aa480666a480c9d2c05b13",
+            "independent state encoding golden vector");
     Wallet validator, alice, bob, unknown;
     validator.genKeyPair(); alice.genKeyPair(); bob.genKeyPair(); unknown.genKeyPair();
     const Ledger::Allocations allocations{{alice.address, 100}, {bob.address, 20}};
@@ -170,6 +178,10 @@ void ledgerTests() {
         auto json = t.toPureJson(); json["amount"] = invalid;
         require(throws([&]{ Transaction::fromJson(json); }), "noncanonical wire amount rejected: " + invalid.dump());
     }
+    require(throws([&]{ protocol::parseJson(R"({"amount":"1","amount":"2"})"); }), "duplicate JSON fields refused");
+    require(throws([&]{ protocol::parseJson(std::string(100, '[') + std::string(100, ']')); }), "deep JSON nesting refused");
+    require(throws([&]{ protocol::parseJson(std::string(1024*1024+1, ' ')); }), "oversized protocol JSON refused");
+    require(Transaction::fromJson(protocol::parseJson(t.toJson())).id == t.id, "strict JSON parser preserves signed intent");
     auto maxJSON = t.toPureJson(); maxJSON["amount"] = "18446744073709551615";
     require(Transaction::fromJson(maxJSON).amount == std::numeric_limits<protocol::Amount>::max(), "maximum uint64 wire amount exact");
     auto extra = t.toPureJson(); extra["unused"] = "x";
@@ -220,6 +232,101 @@ void ledgerTests() {
     require(accepted == 1 && competing.stateRoot() == producer.stateRoot(), "concurrent block submission commits exactly once");
 }
 
+void writePrivate(const std::filesystem::path& file, const std::string& contents) {
+    std::ofstream output(file, std::ios::binary | std::ios::trunc);
+    output << contents; output.close();
+    if (!output) throw std::runtime_error("journal test file write failed");
+    std::filesystem::permissions(file, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
+}
+void journalTests() {
+    namespace fs = std::filesystem;
+    const fs::path dir = "journal-tests";
+    fs::create_directory(dir);
+    fs::permissions(dir, fs::perms::owner_all);
+    const auto block0 = dir / "block-00000000000000000000.json";
+    const auto block1 = dir / "block-00000000000000000001.json";
+    const auto block2 = dir / "block-00000000000000000002.json";
+    const auto block3 = dir / "block-00000000000000000003.json";
+    Wallet signer, alice, bob;
+    signer.genKeyPair(); alice.genKeyPair(); bob.genKeyPair();
+    const Ledger::Allocations genesis{{alice.address,100}};
+    std::string root, chainId;
+    Block committed1, committed2;
+    {
+        Blockchain chain(signer.walletPublicKey, genesis, dir);
+        chainId = chain.chainId();
+        require(chain.persistent() && chain.storageHealthy() && fs::exists(block0), "journal persists genesis on initialization");
+        require(throws([&]{ Blockchain locked(signer.walletPublicKey, genesis, dir); }), "second writer refused by exclusive journal lock");
+        auto transfer = alice.createTransaction(chainId, bob.address, 20, 1);
+        require(chain.submit(transfer), "pending journal transfer admitted");
+        committed1 = chain.forge(signer).value();
+        require(fs::exists(block1) && chain.tip().hash == committed1.hash, "first committed block durably published");
+        auto second = bob.createTransaction(chainId, alice.address, 5, 1);
+        require(chain.submit(second), "second block admitted");
+        committed2 = chain.forge(signer).value();
+        root = chain.stateRoot();
+        require(fs::exists(block2) && chain.account(alice.address) == LedgerAccount{84,1}, "second committed block and nonce persisted");
+        require(chain.submit(alice.createTransaction(chainId, bob.address, 1, 2)), "uncommitted mempool transfer queued");
+    }
+    // Simulate interruption before file publication: incomplete staging bytes
+    // never become a block, and no mempool state is replayed.
+    writePrivate(dir / ".pending", "partial write");
+    {
+        Blockchain recovered(signer.walletPublicKey, genesis, dir);
+        require(!fs::exists(dir / ".pending") && recovered.tip().hash == committed2.hash, "restart ignores interrupted staging write and validates all blocks");
+        require(recovered.stateRoot() == root && recovered.poolSize() == 0 &&
+                recovered.account(bob.address) == LedgerAccount{14,1}, "exact balances and nonces recovered; mempool discarded");
+        require(!recovered.submit(committed1.transactions.front()), "replay protection survives restart");
+        require(recovered.getTransaction(committed2.transactions.front().id) ==
+            committed2.transactions.front().toJson(), "transaction index recovered from verified blocks");
+    }
+    // Simulate interruption after publication but before staging unlink.
+    fs::create_hard_link(block2, dir / ".pending");
+    {
+        Blockchain recovered(signer.walletPublicKey, genesis, dir);
+        require(recovered.stateRoot() == root && !fs::exists(dir / ".pending"), "published complete block survives interrupted staging cleanup");
+    }
+    require(throws([&]{ Blockchain other(signer.walletPublicKey, {{alice.address,101}}, dir); }), "mismatched genesis fails closed");
+    writePrivate(block2, "{\"invalid\":true}");
+    require(throws([&]{ Blockchain corrupted(signer.walletPublicKey, genesis, dir); }), "malformed on-disk block fails closed");
+    writePrivate(block2, committed2.toJson());
+    auto forged = committed2; forged.stateRoot = std::string(64, '0'); resign(forged, signer);
+    writePrivate(block2, forged.toJson());
+    require(throws([&]{ Blockchain corrupted(signer.walletPublicKey, genesis, dir); }), "signed false state commitment on disk fails replay");
+    writePrivate(block2, committed2.toJson());
+    fs::rename(block1, "saved-block1.json");
+    require(throws([&]{ Blockchain missing(signer.walletPublicKey, genesis, dir); }), "gap in persisted block sequence fails closed");
+    fs::rename("saved-block1.json", block1);
+    {
+        Blockchain chain(signer.walletPublicKey, genesis, dir);
+        auto pendingTx = alice.createTransaction(chainId, bob.address, 2, 2);
+        require(chain.submit(pendingTx), "post-restart transaction accepted");
+        // Existing destination simulates exclusive publish failure. The journal
+        // must never overwrite it, report success, or mutate in-memory state.
+        writePrivate(block3, "preexisting");
+        require(throws([&]{ chain.forge(signer); }), "journal publication failure reported");
+        require(!chain.storageHealthy() && chain.tip().hash == committed2.hash &&
+                chain.stateRoot() == root && chain.poolSize() == 1, "failed durability freezes writer without in-memory commit");
+        require(!chain.submit(pendingTx) && !chain.forge(signer), "frozen writer rejects further submissions and forging");
+    }
+    fs::remove(block3); // manual test repair only; production never silently resets
+    {
+        Blockchain recovered(signer.walletPublicKey, genesis, dir);
+        require(recovered.storageHealthy() && recovered.stateRoot() == root, "verified restart after manual recovery");
+        require(recovered.submit(alice.createTransaction(chainId,bob.address,2,2)) &&
+                recovered.forge(signer).has_value(), "journal continues at recovered height");
+    }
+    auto loose = fs::path("loose-journal");
+    fs::create_directory(loose);
+    fs::permissions(loose, fs::perms::owner_all | fs::perms::group_read);
+    require(throws([&]{ Blockchain unsafe(signer.walletPublicKey, genesis, loose); }), "nonprivate journal directory refused");
+    fs::remove_all(loose);
+    fs::create_directory_symlink(fs::absolute(dir), "journal-link");
+    require(throws([&]{ Blockchain unsafe(signer.walletPublicKey, genesis, "journal-link"); }), "journal directory symlink refused");
+    fs::remove("journal-link");
+    fs::remove_all(dir);
+}
+
 void nodeTests() {
     char name[] = "foundation", ip[] = "127.0.0.1", p2p[] = "10001", api[] = "8001";
     char* arguments[] = {name, ip, p2p, api, nullptr};
@@ -260,8 +367,9 @@ int main() {
         cryptoTests();
         frameTests();
         ledgerTests();
+        journalTests();
         nodeTests();
-        std::cout << checks << " foundation and ledger regression checks passed\n";
+        std::cout << checks << " foundation, ledger and storage regression checks passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';

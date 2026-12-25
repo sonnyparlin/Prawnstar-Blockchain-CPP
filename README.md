@@ -62,9 +62,15 @@ Read-only `/ledger` returns the chain ID, state root, height, fee and supply.
 Wallet queries return exact atomic amount and nonce strings. The dashboard is
 a legacy read-only viewer, not an authoritative financial interface.
 
-Known limitations include lack of distributed consensus, durable storage,
-verified peer synchronization, production wallet custody, peer lifecycle
-hardening, and dependency risk. A restart still resets this in-memory chain.
+Optional local persistence is available by setting `PRAWNSTAR_DEVNET_DATA_DIR`
+to an empty, owner-only directory. On restart the full signed block journal
+is replayed and validated. See [the development journal](docs/vnext/development-journal.md).
+Without that setting, a restart resets the in-memory chain.
+
+Known limitations include lack of distributed consensus, scalable durable
+storage, verified peer synchronization, production wallet custody, peer
+lifecycle hardening, and dependency risk. See the
+[proposed consensus integration ADR](docs/vnext/consensus-adr.md).
 This branch must not be used with anything of value.
 
 Use `tests/FoundationTests.cpp` and `tests/smoke_node.py` for local regression

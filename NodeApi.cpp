@@ -52,10 +52,12 @@ void NodeApi::start(std::string &_port) {
 
     CROW_ROUTE(app, "/ledger")([&](){
         const auto tip = node->blockchain->tip();
+        const bool healthy = node->blockchain->storageHealthy();
         nlohmann::json j = {{"chainId", tip.chainId}, {"stateRoot", tip.stateRoot},
             {"height", std::to_string(tip.blockCount)}, {"supply", std::to_string(node->blockchain->supply())},
-            {"fee", std::to_string(protocol::developmentFee)}, {"unit", "atomic"}, {"developmentOnly", true}};
-        return crow::response(200, j.dump());
+            {"fee", std::to_string(protocol::developmentFee)}, {"unit", "atomic"}, {"developmentOnly", true},
+            {"persistent", node->blockchain->persistent()}, {"storageHealthy", healthy}};
+        return crow::response(healthy ? 200 : 503, j.dump());
     });
 
     CROW_ROUTE(app, "/transaction-pool")([&](){
