@@ -2,6 +2,7 @@
 """Start a disposable local node and verify read-only HTTP containment."""
 from pathlib import Path
 import os
+import json
 import subprocess
 import sys
 import tempfile
@@ -45,6 +46,15 @@ with tempfile.TemporaryDirectory(prefix="prawnstar-node-") as temp:
                     time.sleep(0.2)
             else:
                 raise RuntimeError("node did not start")
+            with urllib.request.urlopen(url + "/ledger", timeout=2) as response:
+                ledger = json.load(response)
+                assert ledger["developmentOnly"] is True
+                assert ledger["supply"] == "1000000" and ledger["fee"] == "1"
+                assert ledger["height"] == "0" and len(ledger["stateRoot"]) == 64
+            with urllib.request.urlopen(url + "/nodewallet", timeout=2) as response:
+                wallet = json.load(response)
+                assert wallet["amount"] == "0" and wallet["nonce"] == "0"
+                assert wallet["unit"] == "atomic" and wallet["stakingEnabled"] is False
             request = urllib.request.Request(url + "/transact", data=b"{}", method="POST")
             try:
                 urllib.request.urlopen(request, timeout=2)

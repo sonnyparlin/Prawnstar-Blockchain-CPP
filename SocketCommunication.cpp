@@ -1,4 +1,5 @@
 #include "SocketCommunication.hpp"
+#include "Node.hpp"
 #include "Message.hpp"
 #include "Block.hpp"
 #include "Transaction.hpp"
@@ -118,8 +119,8 @@ void SocketCommunication::startP2POperations( int argc, char **argv ) {
     for(;;) {
         std::cout << "Forger Polling... " << std::endl;
         sleep(30); // 300 seconds between blocks
-        if (!node->blockchain->transactionPool.transactions.empty()) {
-            std::cout << node->blockchain->transactionPool.transactions.size() << " transactions" << std::endl;
+        if (node->blockchain->poolSize() != 0) {
+            std::cout << node->blockchain->poolSize() << " transactions" << std::endl;
             std::cout << "Forging new block..." << std::endl;
             node->forge();
         }
@@ -343,47 +344,11 @@ void SocketCommunication::peerDiscoveryHandleMessage(nlohmann::json &j) {
 }
 
 void SocketCommunication::transactionHandler(const std::string& transactionString) {
-    nlohmann::json jx;
-    jx = nlohmann::json::parse(transactionString);
-
-    Transaction itx;
-    itx.id = jx["id"];
-    itx.amount = jx["amount"];
-    itx.senderAddress = jx["senderAddress"];
-    itx.senderPublicKey = jx["senderPublicKey"];
-    itx.receiverAddress = jx["receiverAddress"];
-    itx.signature = jx["signature"];
-    itx.timestamp = jx["timestamp"];
-    itx.type = jx["type"];
-
-    node->handleTransaction(itx, false);
+    node->handleTransaction(Transaction::fromJson(nlohmann::json::parse(transactionString)), false);
 }
 
 void SocketCommunication::blockHandler(const std::string& data) {
-    Block block;
-    nlohmann::json jx;
-    jx = nlohmann::json::parse(data);
-
-    std::for_each(jx["transactions"].begin(), jx["transactions"].end(), [this, &block](const auto& itx){
-        Transaction tr;
-        tr.id = itx["id"];
-        tr.amount = itx["amount"];
-        tr.senderAddress = itx["senderAddress"];
-        tr.senderPublicKey = itx.at("senderPublicKey").template get<std::string>();
-        tr.receiverAddress = itx["receiverAddress"];
-        tr.signature = itx["signature"];
-        tr.timestamp = itx["timestamp"];
-        tr.type = itx["type"];
-        block.transactions.push_back(tr);
-    });
-    block.lastHash = jx["lastHash"];
-    block.hash = jx["hash"];
-    block.forgerAddress = jx["forgerAddress"];
-    block.timestamp = jx["timestamp"];
-    block.blockCount = jx["blockCount"];
-    block.signature = jx["signature"];
-
-    node->handleBlock(block, false);
+    node->handleBlock(Block::fromJson(nlohmann::json::parse(data)), false);
 }
 
 void SocketCommunication::handleNodeMessage(const std::string& buffer) {

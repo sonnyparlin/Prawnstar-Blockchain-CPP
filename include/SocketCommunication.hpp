@@ -3,7 +3,7 @@
 #include <vector>
 #include <string>
 #include "utils.hpp"
-#include "Node.hpp"
+class Node;
 #include "P2PServer.hpp"
 #include "SocketConnector.hpp"
 

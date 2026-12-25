@@ -1,4 +1,5 @@
 #include "Node.hpp"
+#include "SocketCommunication.hpp"
 #include "NodeApi.hpp"
 
 #include <stdexcept>

@@ -1,9 +1,8 @@
-# Prawnstar Blockchain — vNext Foundation
+# Prawnstar Blockchain — vNext Development Ledger
 
 Prawnstar is an independent C++ blockchain prototype. This branch is an isolated
 development foundation, **not a public testnet or a production blockchain**.
-Use synthetic balances and disposable keys only. Its development wire/address
-format is intentionally incompatible with the old prototype.
+Use synthetic balances and disposable keys only. Its development wire format is intentionally incompatible with v1 and the old prototype.
 
 ## Build
 
@@ -43,18 +42,30 @@ export PRAWNSTAR_DEVNET_DIR="$PWD/.prawnstar-devnet"
 ```
 
 A second instance can be started using `127.0.0.1 10002 8002 node` with the same
-disposable fixture directory. These shared local fixtures are **not a custody
+disposable fixture directory. Only the development genesis signer (port 10001)
+produces blocks. This is not distributed consensus. These shared local fixtures are **not a custody
 or validator key-management design**. Do not deploy containers/port forwards or
 advertise the prototype on the internet. P2P and API are deliberately restricted
-to loopback. Historical chain imports and HTTP wallet signing are disabled
-pending the deterministic state transition and signed-transaction interface.
+to loopback. Historical chain imports and HTTP wallet signing remain disabled pending
+verified synchronization and a separately secured signed-transaction interface.
 The dashboard is read-only in this iteration.
 
-Validating a signature alone is not financial correctness. Known limitations
-remain: prototype consensus, fee mutation, floating-point accounting, lack of
-durable state, incomplete block-level validation and synchronization, local
-mempool concurrency, dependency risk and no production wallet custody. This
-branch must not be used with anything of value.
+The active ledger uses checked uint64 atomic units, chain-bound signed transfer
+intents, sender nonces, immutable fees, deterministic state commitments, and
+atomic block validation. The faucet starts with 1,000,000 synthetic atoms and
+the fee is 1 atom; both are temporary development rules, not approved monetary
+policy. The v1 lottery, staking, exchange, reward and direct balance mutation
+paths have been retired. See [the ledger specification](docs/vnext/ledger-protocol.md)
+for byte encoding, validation rules and known limitations.
+
+Read-only `/ledger` returns the chain ID, state root, height, fee and supply.
+Wallet queries return exact atomic amount and nonce strings. The dashboard is
+a legacy read-only viewer, not an authoritative financial interface.
+
+Known limitations include lack of distributed consensus, durable storage,
+verified peer synchronization, production wallet custody, peer lifecycle
+hardening, and dependency risk. A restart still resets this in-memory chain.
+This branch must not be used with anything of value.
 
 Use `tests/FoundationTests.cpp` and `tests/smoke_node.py` for local regression
 checks; the former runs without Boost or external network activity. The CI

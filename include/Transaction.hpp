@@ -1,43 +1,27 @@
-#ifndef _TRANSACTION_H_
-#define _TRANSACTION_H_
-#include <nlohmann/json.hpp>
-#include <string>
-#include "utils.hpp"
+#pragma once
+#include "Protocol.hpp"
+#include "Crypto.hpp"
 
-/*!
- * Our transaction class.
- */
 class Transaction {
 public:
-    // class methods
+    std::string chainId;
+    std::string senderAddress;
+    std::string senderPublicKey;
+    std::string receiverAddress;
+    protocol::Amount amount{};
+    protocol::Amount fee{};
+    std::uint64_t nonce{};
+    std::uint64_t timestamp{};
+    std::string type = "TRANSFER";
+    std::string id;
+    std::string signature;
+
+    std::string payload() const;
+    std::string intentId() const;
+    void sign(crypto::Signature sig);
+    nlohmann::json toPureJson() const;
     std::string toJson() const;
-    std::string payload();
-    void sign(utils::Signature sig);
-
-    // operator overload
-    friend bool operator==(const Transaction &lhs, const Transaction &rhs);
-
-    // constructors
-    Transaction(std::string senderAddress,
-                std::string receiverAddress,
-                double amount,
-                std::string type);
-    Transaction();
-
-    // destructor
-    ~Transaction();
-
-    // class data members
-    std::string senderAddress {}; /*!< sending address */
-    std::string senderPublicKey {}; /*!< sender's public key */
-    std::string receiverAddress {}; /*!< receiver's address */
-    std::string receiverPublicKey {}; /*!< receiver's public key */
-    double amount{}; /*!< transaction amount */
-    std::string type {}; /*!< type (EXCHANGE, TRANSFER, STAKE, REWARD) */
-    std::string id {}; /*!< Transaction id */
-    time_t timestamp{}; /*!< Transaction timestamp */
-    std::string signature {}; /*!< Transaction's signature. */
-    size_t signatureLength {}; /*!< Signature length */
+    static Transaction fromJson(const nlohmann::json&);
+    bool authorized(const std::string& expectedChain) const;
+    friend bool operator==(const Transaction& a, const Transaction& b) { return a.id == b.id; }
 };
-
-#endif // _TRANSACTION_H_

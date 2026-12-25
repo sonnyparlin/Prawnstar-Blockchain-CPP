@@ -1,141 +1,44 @@
-#include <iostream>
 #include "Block.hpp"
-#include "TransactionPool.hpp"
-#include <nlohmann/json.hpp>
 
-Block::Block()=default;
-Block::~Block()=default;
-
-/*!
- *
- * @param transactions
- * @param lastHash
- * @param forgerAddress
- * @param blockCount
- *
- * Constructor for the Block class when the forger is local
- */
-Block::Block(std::vector <Transaction> transactions,
-             std::string lastHash,
-             std::string forgerAddress,
-             long blockCount)
-    : transactions(std::move(transactions)),
-      lastHash(std::move(lastHash)),
-      forgerAddress(std::move(forgerAddress)),
-      blockCount(blockCount) {}
-
-/*!
-*
-* @param transactions
-* @param lastHash
-* @param blockCount
-*
-* Constructor for the Block class when the forger is NOT local
-*/
-Block::Block(std::vector <Transaction> transactions,
-             std::string lastHash,
-             long blockCount)
-    : transactions(std::move(transactions)),
-      lastHash(std::move(lastHash)),
-      blockCount(blockCount) {}
-
-/*!
- *
- * @param sig
- *
- * Add the generated signature to the new block.
- */
-void Block::sign(utils::Signature sig) {
-    signature = std::move(sig.hex);
-    signatureLength = sig.len;
+std::string Block::payload() const {
+    std::string out;
+    protocol::field(out, "prawnstar-devnet-block-v2");
+    protocol::field(out, chainId);
+    protocol::field(out, lastHash);
+    protocol::field(out, forgerAddress);
+    protocol::field(out, stateRoot);
+    protocol::number(out, blockCount);
+    protocol::number(out, timestamp);
+    protocol::number(out, transactions.size());
+    for (const auto& t : transactions) {
+        protocol::field(out, t.payload());
+        protocol::field(out, t.id);
+        protocol::field(out, t.signature);
+    }
+    return out;
 }
-
-/*!
- *
- * @param transactions
- * @return vector<nlohmann::json>
- *
- * Create a json representation for a list of given transactions
- */
-std::vector<nlohmann::json> Block::transactionList(const std::vector<Transaction>& transactions) {
-    nlohmann::json j;
-    std::vector<nlohmann::json> txs;
-
-    std::for_each(transactions.begin(), transactions.end(), [&j, &txs](auto const &itx){
-        j["senderAddress"] = itx.senderAddress;
-        j["senderPublicKey"] = itx.senderPublicKey;
-        j["receiverAddress"] = itx.receiverAddress;
-        j["amount"] = itx.amount;
-        j["type"] = itx.type;
-        j["id"] = itx.id;
-        j["timestamp"] = itx.timestamp;
-        j["signature"] = itx.signature;
-        txs.push_back(j);
-    });
-    return txs;
-}
-
-/*!
- *
- * @return std::string
- *
- * Create a json representation of the block and return
- * it as a string.
- */
-std::string Block::toJson() {
-    nlohmann::json j;
-
-    j["transactions"] = transactionList(transactions);
-    j["lastHash"] = lastHash;
-    j["hash"] = hash;
-    j["forgerAddress"] = forgerAddress;
-    j["timestamp"] = timestamp;
-    j["blockCount"] = blockCount;
-    j["signature"] = signature;
-
-    return j.dump();
-}
-
-/*!
- *
- * @return std::string
- *
- * Create a json representation of our payload for signing.
- */
-std::string Block::payload() {
-    nlohmann::json j;
-    j["domain"] = "prawnstar-devnet-block-v1";
-    j["transactions"] = transactionList(transactions);
-    j["lastHash"] = lastHash;
-    j["hash"] = hash;
-    j["forgerAddress"] = forgerAddress;
-    j["timestamp"] = timestamp;
-    j["blockCount"] = blockCount;
-    return j.dump();
-}
-
-std::string Block::hashPayload() {
-    auto j = nlohmann::json::parse(payload());
-    j["hash"] = "";
-    return j.dump();
-}
-
-/*!
- *
- * @return lohmann::json
- *
- * Create a json representation of the block.
- */
 nlohmann::json Block::toPureJson() const {
-    nlohmann::json j;
-
-    j["transactions"] = transactionList(transactions);
-    j["lastHash"] = lastHash;
-    j["hash"] = hash;
-    j["forgerAddress"] = forgerAddress;
-    j["timestamp"] = timestamp;
-    j["blockCount"] = blockCount;
-    j["signature"] = signature;
-
-    return j;
+    auto txs = nlohmann::json::array();
+    for (const auto& t : transactions) txs.push_back(t.toPureJson());
+    return {{"chainId",chainId}, {"lastHash",lastHash}, {"hash",hash}, {"forgerAddress",forgerAddress},
+        {"stateRoot",stateRoot}, {"signature",signature}, {"timestamp",std::to_string(timestamp)},
+        {"blockCount",std::to_string(blockCount)}, {"transactions",std::move(txs)}};
+}
+std::string Block::toJson() const { return toPureJson().dump(); }
+Block Block::fromJson(const nlohmann::json& j) {
+    if (!j.is_object() || j.size() != 9) throw std::invalid_argument("Unexpected block fields");
+    Block b;
+    b.chainId = protocol::string(j, "chainId", 64);
+    b.lastHash = protocol::string(j, "lastHash", 64);
+    b.hash = protocol::string(j, "hash", 64);
+    b.forgerAddress = protocol::string(j, "forgerAddress", 67);
+    b.stateRoot = protocol::string(j, "stateRoot", 64);
+    b.signature = protocol::string(j, "signature", 144);
+    b.timestamp = protocol::decimal(j.at("timestamp"));
+    b.blockCount = protocol::decimal(j.at("blockCount"));
+    const auto& txs = j.at("transactions");
+    if (!txs.is_array() || txs.size() > protocol::maxTransactions)
+        throw std::invalid_argument("Invalid block transactions");
+    for (const auto& t : txs) b.transactions.push_back(Transaction::fromJson(t));
+    return b;
 }

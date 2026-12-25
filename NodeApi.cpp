@@ -1,4 +1,5 @@
 #include "NodeApi.hpp"
+#include "utils.hpp"
 #include <stdexcept>
 
 /*!
@@ -49,8 +50,16 @@ void NodeApi::start(std::string &_port) {
         return node->blockchain->toJson();
     });
 
+    CROW_ROUTE(app, "/ledger")([&](){
+        const auto tip = node->blockchain->tip();
+        nlohmann::json j = {{"chainId", tip.chainId}, {"stateRoot", tip.stateRoot},
+            {"height", std::to_string(tip.blockCount)}, {"supply", std::to_string(node->blockchain->supply())},
+            {"fee", std::to_string(protocol::developmentFee)}, {"unit", "atomic"}, {"developmentOnly", true}};
+        return crow::response(200, j.dump());
+    });
+
     CROW_ROUTE(app, "/transaction-pool")([&](){
-        std::string returnValue = node->blockchain->transactionPool.getPoolTransactionsJsonString();
+        std::string returnValue = node->blockchain->poolJson();
         return crow::response(200, returnValue);
     });
 
@@ -62,19 +71,24 @@ void NodeApi::start(std::string &_port) {
     });
 
     CROW_ROUTE(app, "/wallet/<string>")([&](const std::string &address){
-        double returnValue = node->blockchain->accountModel.getBalance(address);
+        const auto account = node->blockchain->account(address);
         nlohmann::json j;
-        j["amount"] = std::to_string(returnValue);
+        j["amount"] = std::to_string(account.balance);
+        j["nonce"] = std::to_string(account.nonce);
+        j["unit"] = "atomic";
         return crow::response(200, j.dump());
     });
 
     CROW_ROUTE(app, "/nodewallet")([&](){
-        double returnValue = node->blockchain->accountModel.getBalance(node->nodeWallet->address);
+        const auto account = node->blockchain->account(node->nodeWallet->address);
         nlohmann::json j;
-        j["amount"] = std::to_string(returnValue);
+        j["amount"] = std::to_string(account.balance);
+        j["nonce"] = std::to_string(account.nonce);
+        j["unit"] = "atomic";
         j["address"] = node->nodeWallet->address;
         j["publickey"] = node->nodeWallet->walletPublicKey;
-        j["nodestake"] = node->proofOfStake->getStake(node->nodeWallet->walletPublicKey);
+        j["nodestake"] = "0";
+        j["stakingEnabled"] = false;
         return crow::response(200, j.dump());
     });
 

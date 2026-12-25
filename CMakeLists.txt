@@ -16,9 +16,9 @@ find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
 find_package(Threads REQUIRED)
 
 add_library(PrawnstarBlockchainLib
-    AccountModel.cpp Block.cpp Blockchain.cpp Crypto.cpp Message.cpp Node.cpp
-    P2PServer.cpp ProofOfStake.cpp SocketCommunication.cpp SocketConnector.cpp
-    Transaction.cpp TransactionPool.cpp Wallet.cpp utils.cpp)
+    Block.cpp Blockchain.cpp Crypto.cpp Ledger.cpp Message.cpp Node.cpp
+    P2PServer.cpp SocketCommunication.cpp SocketConnector.cpp
+    Transaction.cpp Wallet.cpp utils.cpp)
 target_include_directories(PrawnstarBlockchainLib PUBLIC "${PROJECT_SOURCE_DIR}/include")
 target_link_libraries(PrawnstarBlockchainLib PUBLIC OpenSSL::Crypto Threads::Threads)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

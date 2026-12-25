@@ -1,375 +1,114 @@
-#include <iostream>
-#include <algorithm>
 #include "Blockchain.hpp"
+#include "Wallet.hpp"
 #include "utils.hpp"
+#include <algorithm>
 
-Blockchain::Blockchain()=default;
-
-/*!
- *
- * @param node
- *
- * Create the blockchain object.
- */
-Blockchain::Blockchain(Node *node) {
-    this->node = node;
-    blocks.push_back(genesis());
+Blockchain::Blockchain(std::string validatorPublicKey, const Ledger::Allocations& allocations)
+    : validatorPublicKey_(std::move(validatorPublicKey)),
+      ledger_("pv1" + crypto::publicKeyId(validatorPublicKey_), allocations) {
+    Block genesis;
+    genesis.chainId = ledger_.chainId();
+    genesis.stateRoot = ledger_.stateRoot();
+    genesis.forgerAddress = ledger_.validator();
+    genesis.lastHash = std::string(64, '0');
+    genesis.hash = crypto::hash(genesis.payload());
+    blocks_.push_back(std::move(genesis));
 }
-
-/*!
- * Blockchain destructor
- */
-Blockchain::~Blockchain()=default;
-
-/*!
- *
- * @return Block
- *
- * Create the genesis block for the blockchain.
- */
-Block Blockchain::genesis() {
-    std::vector<Transaction> zeroTransactions{};
-    std::string lastHash = "***no***last***hash***";
-    Block genesisBlock(zeroTransactions, lastHash, 0);
-    genesisBlock.timestamp = 0;
-    genesisBlock.hash = "***genesis***hash***";
-    genesisBlock.forgerAddress = "***Forged***By***Developer***";
-    return genesisBlock;
+bool Blockchain::submit(const Transaction& t) {
+    std::lock_guard lock(mutex_);
+    if (pool_.size() >= protocol::maxTransactions) return false;
+    auto candidatePool = pool_;
+    candidatePool.push_back(t);
+    if (!ledger_.transition(candidatePool)) return false;
+    pool_.swap(candidatePool);
+    return true;
 }
+bool Blockchain::acceptLocked(const Block& b) {
+    const auto& last = blocks_.back();
+    if (b.chainId != ledger_.chainId() || b.lastHash != last.hash ||
+        last.blockCount == std::numeric_limits<std::uint64_t>::max() ||
+        b.blockCount != last.blockCount + 1 || b.forgerAddress != ledger_.validator() ||
+        b.timestamp < last.timestamp || b.transactions.empty() ||
+        b.transactions.size() > protocol::maxTransactions || !protocol::hex(b.hash, 64) ||
+        !protocol::hex(b.stateRoot, 64) || b.signature.empty() || b.signature.size() > 144 ||
+        !protocol::hex(b.signature, b.signature.size())) return false;
 
-/*!
- *
- * @param block
- *
- * Add a new block to the blockchain.
- */
-void Blockchain::addBlock(const Block &block) {
-    std::lock_guard<std::mutex> guard(blockchainMutex);
-    executeTransactions(block.transactions);
-    blocks.push_back(block);
-}
+    auto candidate = ledger_.transition(b.transactions);
+    if (!candidate || b.stateRoot != candidate->stateRoot() ||
+        b.hash != crypto::hash(b.payload()) ||
+        !crypto::verifyDigest(b.hash, b.signature, validatorPublicKey_)) return false;
 
-/*!
- *
- * @param transactions
- * @return std::vector<Transaction>
- *
- * Calculate the forger reward and set new balances accordingly.
- * Forgers get paid by the senders.
- */
-std::vector<Transaction> Blockchain::calculateForgerReward(
-        std::vector<Transaction> &transactions
-) {
-    std::lock_guard<std::mutex> guard(blockchainMutex);
-    std::vector<Transaction> resultTransactions;
-    double reward {};
-
-    std::for_each(transactions.begin(), transactions.end(), [this, &resultTransactions, &reward](auto &itx){
-        if (itx.type == "STAKE") {
-            resultTransactions.push_back(itx);
-
-            /*!
-             * No forger reward for STAKE or REWARD transactions.
-             * We don't need to add REWARD transactions to the
-             * if statement above because REWARD transactions are
-             * only created after the above check is performed.
-             */
-        }
-
-        if (itx.type != "STAKE") {
-            reward += (itx.amount * 0.005);
-            itx.amount -= (itx.amount * 0.005);
-            resultTransactions.push_back(itx);
-
-            auto str = Node::getTimeStr();
-            node->log(str);
-            std::string r = "reward: " + std::to_string(reward);
-            node->log(r);
-        }
-    });
-
-    try {
-        Transaction rewardTx = node->exchangeWallet->
-                createTransaction(node->nodeWallet->address, reward, "REWARD");
-        resultTransactions.push_back(rewardTx);
-    } catch(std::exception& e) {
-        std::cerr << "Error with createTransaction: " << e.what() << std::endl;
-    }
-
-    return resultTransactions;
-}
-
-/*!
- *
- * @param block
- * @return bool
- *
- * Ensure that the block count is valid by comparing the blockCount of the new block
- * minus one is equal to the last block of the blockchain.
- */
-bool Blockchain::blockCountValid(const Block &block) {
-    std::lock_guard<std::mutex> guard(blockchainMutex);
-    return blocks[blocks.size()-1].blockCount == block.blockCount - 1;
-}
-
-/*!
- *
- * @param block
- * @return bool
- *
- * Make sure the lastHash of the block is equal to the hash of the blockchain's last
- * block.
- */
-bool Blockchain::lastBlockHashValid(const Block &block) {
-    std::lock_guard<std::mutex> guard(blockchainMutex);
-    return blocks[blocks.size()-1].hash == block.lastHash;
-}
-
-/*!
- *
- * @param transaction
- * @return bool
- *
- * Make sure the sender has enough funds to continue the transaction. Note that
- * we forgo this check if the transaction type is a REWARD or an EXCHANGE
- * transaction.
- */
-bool Blockchain::transactionCovered(const Transaction &transaction) {
-    if (transaction.type == "EXCHANGE" || transaction.type == "REWARD")
-        return true;
-    double senderBalance = accountModel.getBalance(transaction.senderAddress);
-    return senderBalance >= transaction.amount;
-}
-
-/*!
- *
- * @param block
- * @return bool
- *
- * Ensure the new block has transactions before execution.
- */
-bool Blockchain::blockHasTransactions(const Block &block) {
-    std::lock_guard<std::mutex> guard(blockchainMutex);
-    return !block.transactions.empty();
-}
-
-/*!
- *
- * @param transactions
- *
- * Wrapper for executing each transaction.
- */
-void Blockchain::executeTransactions(const std::vector<Transaction>& transactions) {
-    std::for_each(transactions.begin(), transactions.end(), [this](const Transaction& transaction) {
-        executeTransaction(transaction);
-    });
-}
-
-/*!
- *
- * @param transaction
- *
- * Execute the given transaction.
- */
-void Blockchain::executeTransaction(const Transaction& transaction) {
-
-    if (transaction.type == "STAKE") {
-        if (transaction.senderAddress == transaction.receiverAddress) {
-            node->proofOfStake->update(transaction.senderPublicKey, transaction.amount);
-            accountModel.updateBalance(transaction.senderAddress, -transaction.amount);
+    // Reconsider pending transactions against the proposed state, in local
+    // admission order. The pool is never part of committed state or validity.
+    std::vector<Transaction> remaining;
+    auto projected = *candidate;
+    for (const auto& t : pool_) {
+        if (auto next = projected.transition({t})) {
+            remaining.push_back(t);
+            projected.swap(*next);
         }
     }
-
-    if (transaction.type != "STAKE") {
-        accountModel.updateBalance(transaction.senderAddress, -transaction.amount);
-        accountModel.updateBalance(transaction.receiverAddress, transaction.amount);
-    }
+    // Potentially throwing allocation/copy happens before the no-throw swaps.
+    blocks_.push_back(b);
+    ledger_.swap(*candidate);
+    pool_.swap(remaining);
+    return true;
 }
-
-/*!
- *
- * @param transactionsFromPool
- * @param forgerAddress
- * @return Block
- *
- * Create a new block with the given transactions and forger.
- */
-Block Blockchain::createBlock(const std::vector<Transaction> &transactionsFromPool,
-                              const std::string &forgerAddress) {
-    std::lock_guard<std::mutex> guard(blockchainMutex);
-//    std::vector<Transaction> coveredTransactions = getCoveredTransactionSet(
-//        transactionsFromPool
-//    );
-
-    std::string lastHash = blocks[blocks.size()-1].hash;
-    Wallet forgerWallet(forgerAddress.c_str(), node);
-    executeTransactions(transactionsFromPool);
-    Block newBlock = forgerWallet.createBlock(transactionsFromPool,
-                                              lastHash,
-                                              static_cast<long>(blocks.size()));
-    blocks.push_back(newBlock);
-
-    return newBlock;
+bool Blockchain::addBlock(const Block& b) {
+    std::lock_guard lock(mutex_);
+    return acceptLocked(b);
 }
-
-/*!
- *
- * @param transaction
- * @return bool
- *
- * Check to see if the given transaction is already on the blockchain.
- */
-bool Blockchain::transactionExists(const Transaction &transaction) {
-    std::lock_guard<std::mutex> guard(blockchainMutex);
-    return std::any_of(blocks.begin(), blocks.end(), [&transaction](const Block &block){
-        if ( std::find(block.transactions.begin(), block.transactions.end(),
-                                                transaction) != block.transactions.end() )
-            return true;
-        return false;
-    });
+std::optional<Block> Blockchain::forge(const Wallet& signer) {
+    std::lock_guard lock(mutex_);
+    if (signer.address != ledger_.validator() || pool_.empty() ||
+        blocks_.back().blockCount == std::numeric_limits<std::uint64_t>::max()) return std::nullopt;
+    auto candidate = ledger_.transition(pool_);
+    if (!candidate) return std::nullopt;
+    Block b;
+    b.transactions = pool_;
+    b.chainId = ledger_.chainId();
+    b.lastHash = blocks_.back().hash;
+    b.blockCount = blocks_.back().blockCount + 1;
+    b.forgerAddress = signer.address;
+    b.stateRoot = candidate->stateRoot();
+    b.timestamp = std::max(blocks_.back().timestamp, static_cast<std::uint64_t>(utils::timeSinceEpoch()));
+    b.hash = crypto::hash(b.payload());
+    b.sign(signer.sign(b.hash));
+    return acceptLocked(b) ? std::optional<Block>(std::move(b)) : std::nullopt;
 }
-
-/*!
- *
- * @param txid
- * @return std::string
- *
- * Return a json string of the transaction with the given transaction id.
- */
-std::string Blockchain::getTransaction(const std::string &txid) {
-    std::lock_guard<std::mutex> guard(blockchainMutex);
-    std::string jsonString {};
-    auto result = std::any_of(blocks.begin(), blocks.end(), [&txid, &jsonString](const Block &block){
-        return std::any_of(block.transactions.begin(), block.transactions.end(),
-                           [&txid, &jsonString](auto const& transaction){
-            if (transaction.id == txid) {
-                jsonString = transaction.toJson();
-                return true;
-            }
-            return false;
-        });
-    });
-    return (result) ? jsonString : "";
+LedgerAccount Blockchain::account(const std::string& a) const {
+    std::lock_guard lock(mutex_);
+    return ledger_.account(a);
 }
-
-/*!
- *
- * @param address
- * @return std::vector<nlohmann::json>
- *
- * Return a json representation of all transactions associated with a specific
- * address.
- */
-std::vector<nlohmann::json> Blockchain::txsByAddress(const std::string &address) {
-    std::lock_guard<std::mutex> guard(blockchainMutex);
-    std::vector<nlohmann::json> txids {};
-
-    std::for_each(blocks.begin(), blocks.end(), [&txids, &address](const auto &block){
-        std::for_each(block.transactions.begin(), block.transactions.end(), [&txids, &address](auto const &t){
-            if (t.senderAddress == address || t.receiverAddress == address) {
-                nlohmann::json j;
-                j["id"] = t.id;
-                txids.push_back(j);
-            }
-        });
-    });
-    return txids;
+std::string Blockchain::chainId() const { std::lock_guard lock(mutex_); return ledger_.chainId(); }
+std::string Blockchain::stateRoot() const { std::lock_guard lock(mutex_); return ledger_.stateRoot(); }
+protocol::Amount Blockchain::supply() const { std::lock_guard lock(mutex_); return ledger_.supply(); }
+Block Blockchain::tip() const { std::lock_guard lock(mutex_); return blocks_.back(); }
+std::size_t Blockchain::poolSize() const { std::lock_guard lock(mutex_); return pool_.size(); }
+std::string Blockchain::poolJson() const {
+    std::lock_guard lock(mutex_);
+    auto list = nlohmann::json::array();
+    for (const auto& t : pool_) list.push_back(t.toPureJson());
+    return list.dump();
 }
-
-/*!
- *
- * @param block
- * @return bool
- *
- * Run the proof of work algorithm to double check our forger is valid.
- */
-bool Blockchain::forgerValid(const Block &block) {
-    std::lock_guard<std::mutex> guard(blockchainMutex);
-    Wallet proposedForger(block.forgerAddress.c_str(), this->node);
-
-    std::string lastBlockHash = blocks[blocks.size()-1].lastHash;
-    std::string forgerPublicKey = node->proofOfStake->forger(lastBlockHash);
-
-    if (forgerPublicKey != proposedForger.walletPublicKey) {
-        std::cout << "proposedForger: " << proposedForger.walletPublicKey << std::endl;
-        std::cout << "actualForger  : " << forgerPublicKey << std::endl;
-    }
-    return forgerPublicKey == proposedForger.walletPublicKey;
+std::string Blockchain::toJson() const {
+    std::lock_guard lock(mutex_);
+    auto list = nlohmann::json::array();
+    for (const auto& b : blocks_) list.push_back(b.toPureJson());
+    return nlohmann::json{{"blocks",std::move(list)}}.dump();
 }
-
-/*!
- *
- * @return std::string
- *
- * Run the proof of work algorithm to get the next forger.
- */
-std::string Blockchain::nextForger() {
-    std::lock_guard<std::mutex> guard(blockchainMutex);
-    auto blocksSize = blocks.size();
-    std::string nextForger;
-    std::string lastBlockHash;
-    lastBlockHash = blocks[blocksSize-1].lastHash;
-    nextForger = node->proofOfStake->forger(lastBlockHash);
-    return nextForger;
+std::string Blockchain::getTransaction(const std::string& id) const {
+    std::lock_guard lock(mutex_);
+    for (const auto& b : blocks_)
+        for (const auto& t : b.transactions)
+            if (t.id == id) return t.toJson();
+    return {};
 }
-
-/*!
- *
- * @param blocks
- * @return vector<nlohmann::json>
- *
- * Return a json representation for a list of given blocks.
- */
-std::vector<nlohmann::json> Blockchain::blockList(std::vector<Block> &blocks) {
-    nlohmann::json j;
-    std::vector<nlohmann::json> blks;
-
-    std::for_each(blocks.begin(), blocks.end(), [&blks](auto const& block){
-        blks.push_back(block.toPureJson());
-    });
-    return blks;
-}
-
-/*!
- *
- * @return std::string
- *
- * Return a stringified json representation of all blocks.
- */
-std::string Blockchain::toJson() {
-    nlohmann::json j;
-
-    j["blocks"] = blockList(blocks);
-
-    int indent = 4;
-    return j.dump(indent);
-}
-
-/*!
- *
- * @param blocks
- * @return std::string
- *
- * Given a list of blocks, return a stringified json representation.
- */
-std::string Blockchain::toJson(std::vector<Block> blocks) {
-    nlohmann::json j;
-
-    j["blocks"] = blockList(blocks);
-
-    int indent = 4;
-    return j.dump(indent);
-}
-
-/*!
- *
- * @return nlohmann::json
- *
- * Return json representation of the entire blockchain.
- */
-nlohmann::json Blockchain::toPureJson() {
-    nlohmann::json j;
-
-    j["blocks"] = blockList(blocks);
-    return j;
+std::vector<nlohmann::json> Blockchain::txsByAddress(const std::string& a) const {
+    std::lock_guard lock(mutex_);
+    std::vector<nlohmann::json> result;
+    for (const auto& b : blocks_)
+        for (const auto& t : b.transactions)
+            if (t.senderAddress == a || t.receiverAddress == a) result.push_back({{"id",t.id}});
+    return result;
 }

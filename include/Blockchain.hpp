@@ -1,50 +1,32 @@
-#ifndef _BLOCKCHAIN_H_
-#define _BLOCKCHAIN_H_
-#include <vector>
-#include <string>
+#pragma once
+#include "Ledger.hpp"
 #include "Block.hpp"
-#include "AccountModel.hpp"
-#include "Node.hpp"
 #include <mutex>
+class Wallet;
 
-class Node;
-
-/*!
- * Blockchain class.
- */
+// One lock covers the committed ledger, block list, and development mempool.
 class Blockchain {
-private:
-    Node *node = nullptr;
-
 public:
-    Blockchain();
-    explicit Blockchain(Node *node);           // Constructor
-    ~Blockchain();          // Destructor
-    
-    void addBlock(const Block &block);
-    static Block genesis();
-    bool blockCountValid(const Block&);
-    bool lastBlockHashValid(const Block&);
-    bool transactionCovered(const Transaction&);
-    void executeTransaction(const Transaction&);
-    void executeTransactions(const std::vector<Transaction>&);
-    Block createBlock(const std::vector<Transaction>&, const std::string&);
-    bool transactionExists(const Transaction&);
-    bool forgerValid(const Block&);
-    static std::vector<nlohmann::json> blockList(std::vector<Block>&);
-    std::string nextForger();
-    bool blockHasTransactions(const Block&);
-    std::vector<Transaction> calculateForgerReward(std::vector<Transaction>&);
-    std::vector<nlohmann::json> txsByAddress(const std::string&);
-    std::string getTransaction(const std::string&);
-    nlohmann::json toPureJson();
-    std::string toJson();
-    static std::string toJson(std::vector<Block> blocks);
+    Blockchain(std::string validatorPublicKey, const Ledger::Allocations& allocations);
+    bool submit(const Transaction&);
+    bool addBlock(const Block&);
+    std::optional<Block> forge(const Wallet&);
+    LedgerAccount account(const std::string&) const;
+    std::string chainId() const;
+    std::string stateRoot() const;
+    protocol::Amount supply() const;
+    Block tip() const;
+    std::size_t poolSize() const;
+    std::string poolJson() const;
+    std::string toJson() const;
+    std::string getTransaction(const std::string&) const;
+    std::vector<nlohmann::json> txsByAddress(const std::string&) const;
 
-    AccountModel accountModel; /*!< accountModel data member */
-    TransactionPool transactionPool; /*!< transactionPool data member */
-    std::vector<Block> blocks {}; /*!< list of blocks */
-    std::mutex blockchainMutex {}; /*!< mutex for accessing shared blockchain data */
+private:
+    bool acceptLocked(const Block&);
+    mutable std::mutex mutex_;
+    std::string validatorPublicKey_;
+    Ledger ledger_;
+    std::vector<Block> blocks_;
+    std::vector<Transaction> pool_;
 };
-
-#endif // _BLOCKCHAIN_H_

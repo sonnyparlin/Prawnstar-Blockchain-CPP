@@ -1,26 +1,8 @@
 #include "Wallet.hpp"
+#include "utils.hpp"
 #include <array>
 #include <fstream>
 #include <stdexcept>
-
-Wallet::Wallet(Node *node, const char *filename) {
-    fromKey(filename);
-    node->blockchain->accountModel.addAccount(address, walletPublicKey, walletPrivateKey);
-}
-
-Wallet::Wallet(const char *walletAddress, Node *node) : address(walletAddress) {
-    auto keys = node->blockchain->accountModel.lookupWalletKeys(address);
-    walletPublicKey = std::move(keys.first);
-    walletPrivateKey = std::move(keys.second);
-}
-
-Wallet::Wallet(Node *node) {
-    genKeyPair();
-    node->blockchain->accountModel.addAccount(address, walletPublicKey, walletPrivateKey);
-}
-
-Wallet::Wallet() = default;
-Wallet::~Wallet() = default;
 
 void Wallet::fromKey(const char *file) {
     if (!file || !*file) throw std::invalid_argument("Missing development key path");
@@ -53,21 +35,24 @@ utils::Signature Wallet::sign(const std::string &digestHex) const {
     return crypto::signDigest(digestHex, walletPrivateKey);
 }
 
-Transaction Wallet::createTransaction(std::string receiverAddress, double amount, std::string type) const {
-    Transaction transaction(address, std::move(receiverAddress), amount, std::move(type));
-    transaction.senderPublicKey = walletPublicKey;
-    transaction.sign(sign(utils::hash(transaction.payload())));
-    return transaction;
+Transaction Wallet::createTransaction(const std::string& chainId, std::string receiver,
+                                      protocol::Amount amount, std::uint64_t nonce,
+                                      protocol::Amount fee) const {
+    Transaction t;
+    t.chainId = chainId;
+    t.senderAddress = address;
+    t.senderPublicKey = walletPublicKey;
+    t.receiverAddress = std::move(receiver);
+    t.amount = amount;
+    t.fee = fee;
+    t.nonce = nonce;
+    t.timestamp = static_cast<std::uint64_t>(utils::timeSinceEpoch());
+    t.id = t.intentId();
+    t.sign(sign(t.id));
+    return t;
 }
 
-Block Wallet::createBlock(std::vector<Transaction> transactions, std::string lastHash, long blockCount) const {
-    Block block(std::move(transactions), std::move(lastHash), address, blockCount);
-    block.hash = utils::hash(block.hashPayload());
-    block.sign(sign(utils::hash(block.payload())));
-    return block;
-}
-
-std::string Wallet::toJson() {
+std::string Wallet::toJson() const {
     nlohmann::json j;
     j["wallet"]["address"] = address;
     j["wallet"]["publickey"] = walletPublicKey;
