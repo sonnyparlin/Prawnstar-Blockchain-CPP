@@ -1,4 +1,6 @@
-cd ./cmake-build-debug/PrawnstarTests/tests/
-./RunTests
-cd ~/Github/pr-blockchain-c/
-python3 ApiTest.py 1000
+#!/usr/bin/env sh
+set -eu
+cd "$(dirname "$0")"
+cmake --preset dev
+cmake --build --preset dev --parallel 2
+ctest --preset dev

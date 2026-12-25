@@ -63,6 +63,7 @@ std::vector<nlohmann::json> Block::transactionList(const std::vector<Transaction
 
     std::for_each(transactions.begin(), transactions.end(), [&j, &txs](auto const &itx){
         j["senderAddress"] = itx.senderAddress;
+        j["senderPublicKey"] = itx.senderPublicKey;
         j["receiverAddress"] = itx.receiverAddress;
         j["amount"] = itx.amount;
         j["type"] = itx.type;
@@ -103,15 +104,19 @@ std::string Block::toJson() {
  */
 std::string Block::payload() {
     nlohmann::json j;
-
+    j["domain"] = "prawnstar-devnet-block-v1";
     j["transactions"] = transactionList(transactions);
     j["lastHash"] = lastHash;
     j["hash"] = hash;
     j["forgerAddress"] = forgerAddress;
     j["timestamp"] = timestamp;
     j["blockCount"] = blockCount;
-    j["signature"] = "";
+    return j.dump();
+}
 
+std::string Block::hashPayload() {
+    auto j = nlohmann::json::parse(payload());
+    j["hash"] = "";
     return j.dump();
 }
 

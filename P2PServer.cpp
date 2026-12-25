@@ -1,186 +1,152 @@
 #include "P2PServer.hpp"
 #include "utils.hpp"
 
-/*!
- *
- * @param ipAddress
- * @return bool
- *
- * Checks to make sure passed in ip address is valid using
- * inet_pton()
- */
-bool P2P::isValidIpAddress(const std::string &ipAddress)
-{
-    struct sockaddr_in sa{};
-    int result = inet_pton(AF_INET, ipAddress.c_str(), &(sa.sin_addr));
-    return result != 0;
-}
+#include <array>
+#include <cerrno>
+#include <iostream>
+#include <stdexcept>
 
-/*!
- *
- * @return int
- *
- * Method to create a new socket.
- */
-int P2P::createSocket() {
-    int opted=1;
-    int obj_server;
-    if (( obj_server = socket ( AF_INET, SOCK_STREAM, 0)) == 0)
-        handleError("socket() error: ");
-    
-    if ( setsockopt(obj_server, SOL_SOCKET, SO_REUSEADDR,
-    (char *)&opted, sizeof ( opted )))
-        handleError("setsockopt() error: ");
+namespace {
+bool validPort(int port) { return port >= 1 && port <= 65535; }
 
-    return obj_server;
-}
-
-/*!
- *
- * @param server
- * @param address
- * @param PORT
- * @return bool
- *
- * Method for binding the server to the address and port.
- */
-bool P2P::bindAndListen(int server, struct sockaddr_in address, int PORT) {
-    address.sin_port = htons( PORT );
-
-    if (bind(server, ( struct sockaddr * )&address,
-    sizeof(address))<0)
-    {
-        handleError("bind() error: ");
+bool configureSocket(int sock) {
+    timeval timeout{5, 0};
+    if (setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) != 0 ||
+        setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) != 0)
         return false;
+#ifdef SO_NOSIGPIPE
+    int enabled = 1;
+    if (setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled)) != 0)
+        return false;
+#endif
+    return true;
+}
+
+bool readExact(int sock, char* buffer, std::size_t size) {
+    std::size_t offset = 0;
+    while (offset < size) {
+        const auto received = recv(sock, buffer + offset, size - offset, 0);
+        if (received < 0 && errno == EINTR) continue;
+        if (received <= 0) return false;
+        offset += static_cast<std::size_t>(received);
     }
-    
-    if (listen ( server, 3) < 0)
-    {
-        handleError("listen() error: ");
-        return false;
+    return true;
+}
+} // namespace
+
+bool P2P::isValidIpAddress(const std::string &ipAddress) {
+    in_addr address{};
+    return inet_pton(AF_INET, ipAddress.c_str(), &address) == 1;
+}
+
+bool P2P::isDevEndpoint(const std::string& ip, int port) noexcept {
+    return ip == "127.0.0.1" && validPort(port);
+}
+
+int P2P::createSocket() {
+    const int sock = socket(AF_INET, SOCK_STREAM, 0);
+    if (sock < 0) return -1;
+    int enabled = 1;
+    if (setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &enabled, sizeof(enabled)) != 0 ||
+        !configureSocket(sock)) {
+        Close(sock);
+        return -1;
+    }
+    return sock;
+}
+
+bool P2P::bindAndListen(int sock, sockaddr_in address, int port) {
+    if (sock < 0 || !validPort(port)) return false;
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(static_cast<std::uint16_t>(port));
+    return bind(sock, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0 &&
+           listen(sock, 16) == 0;
+}
+
+int P2P::setOutgoingNodeConnection(const std::string& ip, int port) {
+    if (!isDevEndpoint(ip, port)) return -1;
+    const int sock = createSocket();
+    if (sock < 0) return -1;
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(static_cast<std::uint16_t>(port));
+    if (connect(sock, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
+        Close(sock);
+        return -1;
+    }
+    return sock;
+}
+
+std::optional<std::string> P2P::Recv(int sock) {
+    if (sock < 0) return std::nullopt;
+    std::array<char, MESSAGELENGTH> header{};
+    if (!readExact(sock, header.data(), header.size())) return std::nullopt;
+    std::size_t size = 0;
+    for (char c : header) {
+        if (c < '0' || c > '9') return std::nullopt;
+        const auto digit = static_cast<std::size_t>(c - '0');
+        if (size > (MAX_MESSAGE_SIZE - digit) / 10) return std::nullopt;
+        size = size * 10 + digit;
+    }
+    if (size == 0) return std::nullopt;
+    std::string message(size, '\0');
+    if (!readExact(sock, message.data(), size) || message.find('\0') != std::string::npos)
+        return std::nullopt;
+    return message;
+}
+
+bool P2P::Send(int sock, std::string_view message) {
+    if (sock < 0 || message.size() < MESSAGELENGTH ||
+        message.size() > MAX_MESSAGE_SIZE + MESSAGELENGTH) return false;
+    std::size_t offset{};
+    while (offset < message.size()) {
+#ifdef MSG_NOSIGNAL
+        constexpr int flags = MSG_NOSIGNAL;
+#else
+        constexpr int flags = 0;
+#endif
+        const auto sent = send(sock, message.data() + offset, message.size() - offset, flags);
+        if (sent < 0 && errno == EINTR) continue;
+        if (sent <= 0) return false;
+        offset += static_cast<std::size_t>(sent);
     }
     return true;
 }
 
-/*!
- *
- * @param ipaddress
- * @param port
- * @return int
- *
- * Set up outgoing connection.
- */
-int P2P::setOutgoingNodeConnection(const std::string &ipaddress, int port) {
-    int outgoingSocket;
-
-    if (!P2P::isValidIpAddress(ipaddress)) {
-        std::cout << "Invalid master ip address in set outgoing connection" << std::endl;
-        return -1;
-    }
-
-    struct sockaddr_in cli_addr{};
-    cli_addr.sin_family = AF_INET;
-    cli_addr.sin_addr.s_addr = INADDR_ANY;
-
-    if (( outgoingSocket = socket (AF_INET, SOCK_STREAM, 0 )) < 0)
-    {
-        handleError("socket() error ");
-        return -1;
-    }
-
-    cli_addr.sin_port = htons(port);
-    // Converting IPv4 and IPv6 addresses from text to binary form
-    if(inet_pton ( AF_INET, ipaddress.c_str(), &cli_addr.sin_addr)<=0)
-    {
-        handleError("inet_pton() error ");
-        return -1;
-    }
-    
-    if ( connect( outgoingSocket, (struct sockaddr *)&cli_addr, sizeof(cli_addr )) < 0)
-    {
-        handleError("connect() error: ");
-        return -1;
-    }
-    
-    return outgoingSocket;
-}
-
-const char* P2P::Recv(int sock) {
-    // read message body length
-    unsigned long long msgLength;
-    char msgLengthBuffer[MESSAGELENGTH];
-
-    auto reader = recv (sock, msgLengthBuffer, MESSAGELENGTH, MSG_WAITALL);
-    if (reader < 0) {
-        handleError("recv() error ");
-        return "";
-    }
-
-    msgLength = std::stoi (msgLengthBuffer);
-    if (msgLength <= 0) {
-        std::cout << "Message length is not valid, errno: " << errno << std::endl;
-        return "";
-    }
-
-    // allocate memory with message's length
-    char* buffer = new char[msgLength + 1]();
-
-    // read socket data to the allocated buffer
-    reader = recv (sock, buffer, static_cast<int>(msgLength), MSG_WAITALL);
-    if (reader <= 0) {
-        Close(sock);
-    }
-
-    return buffer;
-}
-
-void P2P::handleError(const std::string &message) {
-    #ifndef _WIN32
-    std::cout << message << errno << std::endl;
-    #else
-    std::cout << message << WSAGetLastError() << std::endl;
-    #endif
+void P2P::handleError(const std::string& message) {
+    std::cerr << message << ": " << errno << '\n';
 }
 
 bool P2P::Close(int sock) {
-    #ifndef _WIN32
-    int returnVal = close(sock);
-    #else
-    int returnVal = closesocket(sock);
-    #endif
-
-    if (returnVal != 0) {
-        handleError("close() error ");
-        return false;
-    }
-    return true;
+    return sock >= 0 && close(sock) == 0;
 }
 
-int P2P::Accept(P2P::Server server) {
-    int incomingSocket = static_cast<int>(accept(server.socket,
-                                                  (struct sockaddr *)&server.address,
-                                                  (socklen_t*)&server.address_length));
-    if (incomingSocket < 0) {
-        P2P::handleError("accept() error ");
-        exit(0);
+int P2P::Accept(Server server) {
+    sockaddr_in address{};
+    socklen_t length = sizeof(address);
+    const int sock = accept(server.socket, reinterpret_cast<sockaddr*>(&address), &length);
+    if (sock < 0) return -1;
+    if (address.sin_addr.s_addr != htonl(INADDR_LOOPBACK) || !configureSocket(sock)) {
+        Close(sock);
+        return -1;
     }
-    return incomingSocket;
+    return sock;
 }
 
 P2P::Server P2P::createP2PServer(const char* portStr) {
-    auto PORT = std::stoi(portStr);
-    std::string id = utils::get_uuid();
-    int serverSocket = P2P::createSocket();
-
-    Server s{};
-    s.address.sin_family = AF_INET;
-    s.address.sin_addr.s_addr = INADDR_ANY;
-    s.port = PORT;
-    s.address_length = sizeof(s.address);
-    s.id = id;
-    s.socket = serverSocket;
-
-    if (!P2P::bindAndListen(s.socket, s.address, s.port))
-        exit (1);
-    return s;
+    std::string digits(portStr);
+    const int port = utils::getPort(digits.data());
+    if (!validPort(port)) throw std::invalid_argument("Invalid P2P port");
+    Server server{};
+    server.id = utils::get_uuid();
+    server.port = port;
+    server.address_length = sizeof(server.address);
+    server.socket = createSocket();
+    if (server.socket < 0 || !bindAndListen(server.socket, server.address, server.port)) {
+        Close(server.socket);
+        throw std::runtime_error("Unable to start loopback P2P server");
+    }
+    return server;
 }

@@ -1,5 +1,13 @@
 #include "utils.hpp"
 #include "P2PServer.hpp"
+#include <openssl/rand.h>
+#include <array>
+#include <charconv>
+#include <filesystem>
+#include <stdexcept>
+#include <cstdlib>
+
+namespace { std::vector<std::string> ip_port_vec; }
 
 using namespace utils;
 
@@ -8,15 +16,10 @@ using namespace utils;
  * @param str
  * @return std::string
  *
- * SHA256 hash function.
+ * Fixed-width hex representation of SHA-256.
  */
-std::string utils::hash(const std::string &str)
-{
-    unsigned char hash[SHA256_DIGEST_LENGTH];
-    SHA256((unsigned char *)str.c_str(), str.length(), hash);
-    std::stringstream ss;
-    for(unsigned char i : hash) {ss << std::hex << (int)i;}
-    return ss.str();
+std::string utils::hash(const std::string &str) {
+    return crypto::hash(str);
 }
 
 /*!
@@ -26,86 +29,34 @@ std::string utils::hash(const std::string &str)
  * UUID generator, found on stack overflow.
  */
 std::string utils::get_uuid() {
-    static std::random_device dev;
-    static std::mt19937 rng(dev());
-
-    std::uniform_int_distribution<int> dist(0, 15);
-
-    const char *v = "0123456789abcdef";
-    const bool dash[] = {
-        false, false, false, false, true, false, true, false, true, false, true, false, false, false, false, false
-    };
-
-    std::string res;
-    for (bool i : dash) {
-        if (i) res += "-";
-        res += v[dist(rng)];
-        res += v[dist(rng)];
+    std::array<unsigned char, 16> bytes{};
+    if (RAND_bytes(bytes.data(), static_cast<int>(bytes.size())) != 1)
+        throw std::runtime_error("Could not generate random ID");
+    bytes[6] = static_cast<unsigned char>((bytes[6] & 0x0f) | 0x40);
+    bytes[8] = static_cast<unsigned char>((bytes[8] & 0x3f) | 0x80);
+    constexpr char hex[] = "0123456789abcdef";
+    std::string result;
+    for (std::size_t i = 0; i < bytes.size(); ++i) {
+        if (i == 4 || i == 6 || i == 8 || i == 10) result += '-';
+        result += hex[bytes[i] >> 4];
+        result += hex[bytes[i] & 0xf];
     }
-    return res;
+    return result;
 }
 
 /*!
  *
  * @param message
  * @param signature
- * @param signatureSize
  * @param publicKeyString
  * @return int
  *
- * Verify message with signature of signatureSize against the publicKeyString.
+ * Verify a complete digest against the decoded signature and validated public key.
  * Function uses OpenSSL 3.
  */
-int utils::verifySignature(const std::string &message,
-                    const std::string &signature,
-                    size_t &signatureSize,
-                    const std::string &publicKeyString) {
-    /* the easy way to translate your hex string back into your buffer */
-    // long len;
-    // unsigned char *sig = OPENSSL_hexstr2buf(signature.hex, &len);
-
-    /* the not so easy way */
-    unsigned char buf[256];
-    const char *st = signature.c_str();
-    size_t buflen;
-    int rv = OPENSSL_hexstr2buf_ex(buf, 256, &buflen, st, '\0');
-    if (rv == 0)
-        return 0;
-
-    /* generate the public key using the public key string */
-    const char *mKey = publicKeyString.c_str();
-    BIO* bo = BIO_new( BIO_s_mem() );
-    BIO_write( bo, mKey,(int)strlen(mKey));
-    EVP_PKEY* pkey = nullptr;
-    PEM_read_bio_PUBKEY( bo, &pkey, nullptr, nullptr );
-    /* free memory */
-    BIO_free(bo);
-
-    /* create the key context */
-    EVP_PKEY_CTX *ctx;
-    ctx = EVP_PKEY_CTX_new(pkey, nullptr /* no engine */);
-    if (!ctx)
-        std::cerr << "ctx error" << std::endl;
-
-    /* initialize the context */
-    if (EVP_PKEY_verify_init(ctx) <= 0)
-        std::cerr << "ctx verify error" << std::endl;
-
-    /* set the message digest type to sha256 */
-    if (EVP_PKEY_CTX_set_signature_md(ctx, EVP_sha256()) <= 0)
-        std::cerr << "verify signature error" << std::endl;
-
-    /* Perform operation */
-    auto *md = (unsigned char *)message.c_str();
-    size_t mdlen = 32;
-    auto siglen = (size_t)signatureSize;
-    // std::cout << "v sig size: " << siglen << std::endl;
-    auto answer = EVP_PKEY_verify(ctx, buf, siglen, md, mdlen);
-
-    /* free memory and return the result */
-    EVP_PKEY_free(pkey);
-    EVP_PKEY_CTX_free(ctx);
-    return answer;
+bool utils::verifySignature(const std::string &digestHex, const std::string &signature,
+                            const std::string &publicKey) noexcept {
+    return crypto::verifyDigest(digestHex, signature, publicKey);
 }
 
 /*!
@@ -116,18 +67,17 @@ int utils::verifySignature(const std::string &message,
  *
  * string split function, returns a vector of strings split by seperator
  */
-std::vector<std::string> utils::split(std::string &str, const char *seperator)
-{
-    char *token = strtok((char *)str.c_str(), seperator);
-
-    std::vector<std::string> vec;
-    while (token != nullptr)
-    {
-        vec.emplace_back(token);
-        token = strtok(nullptr, ":");
+std::vector<std::string> utils::split(std::string &str, const char *separator) {
+    std::vector<std::string> result;
+    const std::string delimiter(separator);
+    if (delimiter.empty()) return {str};
+    std::size_t start = 0;
+    for (;;) {
+        const auto end = str.find(delimiter, start);
+        result.emplace_back(str.substr(start, end == std::string::npos ? end : end - start));
+        if (end == std::string::npos) return result;
+        start = end + delimiter.size();
     }
-
-    return vec;
 }
 
 /*!
@@ -139,20 +89,12 @@ std::vector<std::string> utils::split(std::string &str, const char *seperator)
  * It converts the string to an int.
  */
 int utils::getPort(char *portString) {
-    char* p;
-    errno = 0; // not 'int errno', because the '#include' already defined it
-    auto port = (int)strtol(portString, &p, 10);
-
-    if (*p != '\0' || errno != 0) {
-        std::cout << "Invalid null or ernno not 0" << std::endl;
-        return -1; // In main(), returning non-zero means failure
-    }
-
-    if (port < INT_MIN || port > INT_MAX) {
-        std::cout << "Invalid port" << std::endl;
-        return -1;
-    }
-
+    if (!portString) return -1;
+    const std::string_view digits(portString);
+    int port{};
+    const auto result = std::from_chars(digits.data(), digits.data() + digits.size(), port);
+    if (digits.empty() || result.ec != std::errc{} || result.ptr != digits.data() + digits.size() ||
+        port < 1 || port > 65535) return -1;
     return port;
 }
 
@@ -161,20 +103,29 @@ int utils::getPort(char *portString) {
  * @param str
  * @return std::string
  *
- * Generates a crypto address from a public key by hashing the
- * public key with a SHA1 hash. SHA1 is shorter than SHA256
- * and therefore better suited for a public crypto address.
+ * Fixed-width SHA-256 ID derived from the canonical secp256k1 public point.
  */
-std::string utils::generateAddress(const std::string &str) {
+std::string utils::generateAddress(const std::string &publicKeyPem) {
+    return crypto::publicKeyId(publicKeyPem);
+}
 
-    // The public crypto address is a SHA1
-    // hex encoded string of the walletPublicKey.
+std::string utils::devDirectory() {
+    const char* path = std::getenv("PRAWNSTAR_DEVNET_DIR");
+    if (!path || !*path || !std::filesystem::is_directory(path))
+        throw std::runtime_error("Set PRAWNSTAR_DEVNET_DIR to a generated disposable devnet directory");
+    auto directory = std::filesystem::absolute(path);
+    std::ifstream marker(directory / ".prawnstar-disposable");
+    std::string markerValue;
+    if (!std::getline(marker, markerValue) || markerValue != "prawnstar-disposable-devnet-v1")
+        throw std::runtime_error("Development directory must be created by scripts/init_devnet.py");
+    return directory.string();
+}
 
-    unsigned char hash[20];
-    SHA1((unsigned char *)str.c_str(), str.length(), hash);
-    std::stringstream ss;
-    for(unsigned char i : hash) {ss << std::hex << (int)i;}
-    return ss.str();
+std::string utils::devKeyPath(const std::string &name) {
+    if (name != "genesisNode.pem" && name != "node2Wallet.pem" &&
+        name != "exchange.pem" && name != "alice.pem" && name != "bob.pem")
+        throw std::invalid_argument("Unknown development key file");
+    return (std::filesystem::path(devDirectory()) / name).string();
 }
 
 /*!
@@ -184,21 +135,15 @@ std::string utils::generateAddress(const std::string &str) {
  * Gets the IP and PORT of this node from config.json.
  */
 std::vector<std::string> utils::get_ip_and_port_from_config() {
-    try {
-        std::ifstream config_file("../config.json");
-        nlohmann::json j;
-        config_file >> j;
-        config_file.close();
-
-        std::vector<std::string> config;
-        config.push_back(j["master_server_ip"]);
-        config.push_back(j["master_server_port"]);
-
-        return config;
-    } catch (std::exception &e) {
-        std::cerr << "Couldn't open config file " << e.what() << std::endl;
-        exit(0);
-    }
+    std::ifstream config_file(std::filesystem::path(devDirectory()) / "config.json");
+    if (!config_file) throw std::runtime_error("Missing development config.json");
+    nlohmann::json j;
+    config_file >> j;
+    const auto ip = j.at("master_server_ip").get<std::string>();
+    auto port = j.at("master_server_port").get<std::string>();
+    if (ip != "127.0.0.1" || getPort(port.data()) < 1)
+        throw std::runtime_error("Development network must use 127.0.0.1 and a valid port");
+    return {ip, port};
 }
 
 /*!
@@ -291,25 +236,10 @@ time_t utils::timeSinceEpoch()
  * Process command line arguments
  */
 int utils::processArgs(int argc, char **argv) {
-    if (argc < 3) {
-        std::cout << "Usage for the first node: ./server <ip> <port>" << std::endl;
-        return 1;
-    }
-
-    if (argc < 4) {
-        std::cout << "Node usage for peers: ./server <ip> <port> <api_port> <masternode>" << std::endl;
-        std::cout << "If this is not the master node, restart with 3rd parameter" << std::endl;
-    }
-
-    auto arg = std::stoi(argv[2]);
-
-    if (arg < INT_MIN || arg > INT_MAX) {
-        std::cout << "Invalid port" << std::endl;
-        return 1;
-    }
-
-    if (!P2P::isValidIpAddress(argv[1])) {
-        std::cout << "Invalid ip address in process args" << std::endl;
+    if ((argc != 4 && argc != 5) || std::string(argv[1]) != "127.0.0.1" ||
+        getPort(argv[2]) < 1 || getPort(argv[3]) < 1 || getPort(argv[2]) == getPort(argv[3]) ||
+        (argc == 5 && std::string(argv[4]) != "node")) {
+        std::cerr << "Usage (disposable loopback devnet only): Prawnstar 127.0.0.1 <p2p-port> <api-port> [node]\n";
         return 1;
     }
     return 0;

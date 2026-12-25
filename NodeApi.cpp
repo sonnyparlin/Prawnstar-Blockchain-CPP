@@ -1,5 +1,5 @@
 #include "NodeApi.hpp"
-#include "Wallet.hpp"
+#include <stdexcept>
 
 /*!
  *
@@ -20,7 +20,8 @@ NodeApi::~NodeApi()=default;
  * Starts the Node APU on port _port and contains all the routes for the APU.
  */
 void NodeApi::start(std::string &_port) {
-    long port = stol(_port);
+    int port = utils::getPort(_port.data());
+    if (port < 1) throw std::invalid_argument("Invalid API port");
 
     crow::SimpleApp app;
 
@@ -55,6 +56,7 @@ void NodeApi::start(std::string &_port) {
 
     CROW_ROUTE(app, "/tx/<string>")([&](const std::string &txid){
         std::string jsonValue = node->blockchain->getTransaction(txid);
+        if (jsonValue.empty()) return crow::response(404, R"({"message":"Transaction not found"})");
         nlohmann::json j = nlohmann::json::parse(jsonValue);
         return crow::response(200, j.dump());
     });
@@ -85,41 +87,12 @@ void NodeApi::start(std::string &_port) {
         return crow::response(200, j[0].dump());
     });
 
-    // ONLY ALLOW REQUESTS FROM THIS MACHINE
-    CROW_ROUTE(app, "/transact")
-    .methods("POST"_method)
-    ([&](const crow::request& req) {
-        auto x = crow::json::load(req.body);
-        if (!x)
-            return crow::response(crow::status::BAD_REQUEST); 
-
-        std::string str = req.body;
-        if (!x.has("transaction"))
-            return crow::response("Missing transaction value");
-        
-        std::string sender = x["transaction"]["sender"].s(); // extract sender
-        sender.erase(remove( sender.begin(), sender.end(), '\"' ),sender.end());
-
-        std::string receiver = x["transaction"]["receiver"].s(); // extract receiver
-        receiver.erase(remove( receiver.begin(), receiver.end(), '\"' ),receiver.end());
-
-        std::string type = x["transaction"]["type"].s(); // extract type
-        type.erase(remove( type.begin(), type.end(), '\"' ),type.end());
-
-        double amount = x["transaction"]["amount"].d();
-
-        if (node->blockchain->accountModel.accountExists(sender)) {
-            Wallet senderWallet(sender.c_str(), node);
-            Transaction tx = senderWallet.createTransaction(receiver, amount, type);
-            bool success = node->handleTransaction(tx);
-            if (!success)
-                return crow::response(500, R"({"message":"Failed to handle transaction"})");
-        } else {
-            return crow::response(201, R"({"message":"Wallet not found"})");
-        }
-        return crow::response(201, R"({"message":"Received transaction"})");
+    // Never accept unsigned wallet instructions or sign for arbitrary accounts over HTTP.
+    CROW_ROUTE(app, "/transact").methods("POST"_method)([]() {
+        return crow::response(410, R"({"message":"Wallet signing disabled; signed transaction API is not available in this development release"})");
     });
 
     app.loglevel(crow::LogLevel::Warning);
-    app.port(port).multithreaded().run();
+    app.bindaddr("127.0.0.1").port(static_cast<std::uint16_t>(port)).concurrency(2).run();
 }
+

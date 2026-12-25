@@ -6,6 +6,12 @@
 #include <typeinfo>
 #include <algorithm>
 #include <fstream>
+#include <iostream>
+#include <thread>
+#include <chrono>
+#include <stdexcept>
+#include <mutex>
+#include <nlohmann/json.hpp>
 
 /*!
  *
@@ -72,6 +78,7 @@ void SocketCommunication::startP2POperations( int argc, char **argv ) {
 [[noreturn]] void SocketCommunication::startP2PServer ( int argc, char **argv )
 {
     P2P::Server server = P2P::createP2PServer(argv[2]);
+    id = server.id;
     std::cout << "Server created with id: " << server.id << std::endl;
     int i=0;
 
@@ -80,15 +87,18 @@ void SocketCommunication::startP2POperations( int argc, char **argv ) {
         int incomingSocket;
 
         if ((argc == 5 && i !=0) || argc == 4) {
-            incomingSocket = Accept(server);
+            incomingSocket = P2P::Accept(server);
+            if (incomingSocket < 0) continue;
         }
 
         // Master node handshake
         if (i == 0 && argc == 5) {
             outgoingSocket = P2P::setOutgoingNodeConnection(utils::get_master_node_ip(),
                                                             utils::get_master_node_port());
-            std::thread peerThread (&SocketCommunication::handshake, this, outgoingSocket);
-            peerThread.join();
+            if (outgoingSocket >= 0) {
+                handshake(outgoingSocket);
+                P2P::Close(outgoingSocket);
+            }
         }
 
         // Server operations
@@ -216,11 +226,8 @@ void SocketCommunication::broadcast(const char *message) const {
  * Used for sending a specific node (connected via our socket) a message.
  */
 void SocketCommunication::send_node_message(int sock, const char *message) {
-    auto result = send(sock, message, static_cast<int>(strlen(message)), 0);
-    if (result < 0) {
-        P2P::handleError("send() error ");
-        return;
-    }
+    if (message && !P2P::Send(sock, message))
+        P2P::handleError("send failed");
 }
 
 /*!
@@ -231,10 +238,13 @@ void SocketCommunication::send_node_message(int sock, const char *message) {
  * the first call gets the message length, the second call gets the message.
  */
 void SocketCommunication::receive_node_message(int sock) {
-    const char* buffer = P2P::Recv(sock);
-    handleNodeMessage(buffer);
+    try {
+        const auto buffer = P2P::Recv(sock);
+        if (buffer) handleNodeMessage(*buffer);
+    } catch (const std::exception&) {
+        std::cerr << "Rejected invalid development peer message" << std::endl;
+    }
     P2P::Close(sock);
-    delete[] buffer;
 }
 
 /*!
@@ -275,6 +285,8 @@ void SocketCommunication::peerDiscoveryHandleMessage(nlohmann::json &j) {
         int(j["Message"]["SocketConnector"]["port"])
     );
 
+    if (!P2P::isDevEndpoint(peersSenderConnector.ip, peersSenderConnector.port) ||
+        peers.size() >= 32) return;
     bool newPeerFlag = true;
     if (!peers.empty()) {
         std::for_each(peers.begin(), peers.end(),
@@ -291,8 +303,7 @@ void SocketCommunication::peerDiscoveryHandleMessage(nlohmann::json &j) {
                   << peersSenderConnector.port << std::endl;
         newPeerToAdd = peersSenderConnector.ip + ":" + std::to_string(peersSenderConnector.port);
         peers.push_back(newPeerToAdd);
-        std::cout << "Requesting blockchain from network" << std::endl;
-        node->requestChain();
+        // Historical synchronization is intentionally disabled in this iteration.
     }
 
     if (j["Message"]["Peers"] == nullptr)
@@ -312,6 +323,7 @@ void SocketCommunication::peerDiscoveryHandleMessage(nlohmann::json &j) {
         if (!peerKnown && peersPeer != thisNode) {
             std::vector<std::string> tcpPair = utils::split(peersPeer, ":");
             auto num = (int)stol(tcpPair.at(1));
+            if (!P2P::isDevEndpoint(tcpPair.at(0), num) || peers.size() >= 32) return;
             std::string peerToCheck = tcpPair.at(0) + ":" + std::to_string(num);
 
             // make sure new peer isn't an inactive peer before adding
@@ -332,8 +344,7 @@ void SocketCommunication::peerDiscoveryHandleMessage(nlohmann::json &j) {
 
 void SocketCommunication::transactionHandler(const std::string& transactionString) {
     nlohmann::json jx;
-    try { jx = nlohmann::json::parse(transactionString);
-    } catch(std::exception &e) { std::cout << e.what() << std::endl; }
+    jx = nlohmann::json::parse(transactionString);
 
     Transaction itx;
     itx.id = jx["id"];
@@ -351,16 +362,14 @@ void SocketCommunication::transactionHandler(const std::string& transactionStrin
 void SocketCommunication::blockHandler(const std::string& data) {
     Block block;
     nlohmann::json jx;
-    try { jx = nlohmann::json::parse(data);
-    } catch(std::exception &e) { std::cerr << e.what() << std::endl; }
+    jx = nlohmann::json::parse(data);
 
     std::for_each(jx["transactions"].begin(), jx["transactions"].end(), [this, &block](const auto& itx){
         Transaction tr;
         tr.id = itx["id"];
         tr.amount = itx["amount"];
         tr.senderAddress = itx["senderAddress"];
-        Wallet senderWallet(tr.senderAddress.c_str(), this->node);
-        tr.senderPublicKey = senderWallet.walletPublicKey;
+        tr.senderPublicKey = itx.at("senderPublicKey").template get<std::string>();
         tr.receiverAddress = itx["receiverAddress"];
         tr.signature = itx["signature"];
         tr.timestamp = itx["timestamp"];
@@ -377,20 +386,19 @@ void SocketCommunication::blockHandler(const std::string& data) {
     node->handleBlock(block, false);
 }
 
-void SocketCommunication::handleNodeMessage(const char* buffer) {
-    nlohmann::json j;
-    try { j = nlohmann::json::parse(buffer);
-    } catch(std::exception &e) { std::cerr << e.what() << std::endl; }
-    std::string messageType = j["Message"]["Type"];
-
+void SocketCommunication::handleNodeMessage(const std::string& buffer) {
+    auto j = nlohmann::json::parse(buffer);
+    auto message = j.at("Message");
+    const auto messageType = message.at("Type").get<std::string>();
     if (messageType == "DISCOVERY")
         peerDiscoveryHandleMessage(j);
     else if (messageType == "TRANSACTION")
-        transactionHandler(j["Message"]["data"]);
+        transactionHandler(message.at("data").get<std::string>());
     else if (messageType == "BLOCK")
-        blockHandler(j["Message"]["data"]);
-    else if (messageType == "BLOCKCHAINREQUEST")
-        node->handleBlockchainRequest(j["Message"]["data"]);
-    else if (messageType == "BLOCKCHAIN")
-        node->handleBlockchain(j["Message"]["data"]);
+        blockHandler(message.at("data").get<std::string>());
+    else if (messageType == "BLOCKCHAINREQUEST" || messageType == "BLOCKCHAIN") {
+        // Block sync remains disabled until historical and live blocks share
+        // the deterministic state-transition validator.
+        return;
+    }
 }

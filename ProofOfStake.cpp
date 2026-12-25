@@ -13,8 +13,8 @@
 ProofOfStake::ProofOfStake(Node *passedInNode)
     : node(passedInNode) {
 
-    Wallet genesisNodeWallet(node);
-    genesisNodeWallet.fromKey("genesisNode.pem");
+    Wallet genesisNodeWallet;
+    genesisNodeWallet.fromKey(utils::devKeyPath("genesisNode.pem").c_str());
     node->blockchain->accountModel.addAccount(genesisNodeWallet.address,
                                 genesisNodeWallet.walletPublicKey);
     setGenesisNodeStake(genesisNodeWallet.walletPublicKey);
@@ -74,7 +74,7 @@ double ProofOfStake::getStake(const std::string &publicKeyString) {
  * to decide who the next forger is. The number of lottery tickets
  * for each staker corresponds to the amount of tokens they are staking.
  */
-inline std::vector<std::string> ProofOfStake::validatorLots(const std::string& seed) {
+inline std::vector<std::string> ProofOfStake::validatorLots(const std::string&) {
     std::vector<std::string> lottery_tickets;
 
     std::for_each(stakers.begin(), stakers.end(), [&lottery_tickets](const std::pair<std::string, double>& key_value)
@@ -158,3 +158,4 @@ std::string ProofOfStake::forger(const std::string &lastBlockHash) {
     std::vector<std::string> lots = validatorLots(lastBlockHash);
     return winnerLot(lots, lastBlockHash);
 }
+

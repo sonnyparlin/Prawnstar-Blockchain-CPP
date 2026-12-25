@@ -26,6 +26,7 @@ public:
 
     std::string toJson();
     std::string payload();
+    std::string hashPayload();
     void sign(utils::Signature);
     static std::vector<nlohmann::json> transactionList(const std::vector <Transaction>&);
     nlohmann::json toPureJson() const;

@@ -1,6 +1,7 @@
 #ifndef _UTILS_H_
 #define _UTILS_H_
 #include <string>
+#include "Crypto.hpp"
 #include <openssl/evp.h>
 #include <openssl/bio.h>
 #include <openssl/pem.h>
@@ -23,20 +24,16 @@ namespace utils {
      * Signature struct
      * size_t signatureLength, std::string hexStringSignature
      */
-    struct Signature {
-        size_t len {}; /*!< signature length */
-        std::string hex {}; /*!< hexSignature */
-    };
+    using Signature = crypto::Signature;
 
     std::vector<std::string> get_ip_and_port_from_config();
     std::string get_master_node_ip();
     int get_master_node_port();
     void startUtils();
     std::string hash(const std::string&);
-    int verifySignature(const std::string&,
-                        const std::string&,
-                        size_t&,
-                        const std::string&);
+    bool verifySignature(const std::string&, const std::string&, const std::string&) noexcept;
+    std::string devKeyPath(const std::string&);
+    std::string devDirectory();
     int getPort(char *portString);
     std::vector<std::string> split(std::string &str, const char *seperator);
     std::string generateAddress(const std::string &str);
@@ -46,7 +43,7 @@ namespace utils {
     time_t timeSinceEpoch();
     int processArgs(int, char**);
 
-    static std::vector<std::string> ip_port_vec {};
+
 }
 
 #endif // _UTILS_H_

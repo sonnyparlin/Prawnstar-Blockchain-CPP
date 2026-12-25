@@ -35,7 +35,7 @@ public:
     void peerDiscoveryHandleMessage(nlohmann::json &j);
     void transactionHandler(const std::string&);
     void blockHandler(const std::string&);
-    void handleNodeMessage(const char*);
+    void handleNodeMessage(const std::string&);
 
     std::vector<std::string> peers {}; /*!< List of peers connected to this node. */
     std::vector<std::string> inactivePeers {}; /*!< list of inactive peers, used for temporary storage */
@@ -45,3 +45,4 @@ public:
 };
 
 #endif // _SOCKETCOMMUNICATION_H_
+

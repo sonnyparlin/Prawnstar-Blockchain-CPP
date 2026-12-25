@@ -10,7 +10,8 @@ AccountModel::~AccountModel()=default;
  * Check if the account exists, return true if found, false otherwise.
  */
 bool AccountModel::accountExists(const std::string &walletAddress) {
-    return std::find(accounts.begin(), accounts.end(), walletAddress) != accounts.end();
+    std::lock_guard<std::mutex> guard(acMutex);
+    return balances.count(walletAddress) != 0;
 }
 
 /*!
@@ -26,7 +27,7 @@ void AccountModel::addAccount(const std::string &walletAddress,
                               const std::string &privkey) {
     std::lock_guard<std::mutex> guard(acMutex);
 
-    if (!accountExists(walletAddress)) {
+    if (balances.count(walletAddress) == 0) {
         accounts.push_back(walletAddress);
         balances[walletAddress] = 0;
         addressToPublicKey.insert(std::pair<std::string,std::string>(walletAddress, pubKey));
@@ -44,7 +45,7 @@ void AccountModel::addAccount(const std::string &walletAddress,
 void AccountModel::addAccount(const std::string &walletAddress, const std::string &pubKey) {
     std::lock_guard<std::mutex> guard(acMutex);
 
-    if (!accountExists(walletAddress)) {
+    if (balances.count(walletAddress) == 0) {
         accounts.push_back(walletAddress);
         balances[walletAddress] = 0;
         addressToPublicKey.insert(std::pair<std::string,std::string>(walletAddress, pubKey));
@@ -60,8 +61,8 @@ void AccountModel::addAccount(const std::string &walletAddress, const std::strin
  */
 double AccountModel::getBalance(const std::string &walletAddress) {
     std::lock_guard<std::mutex> guard(acMutex);
-    if (accountExists(walletAddress))
-        return balances[walletAddress];
+    if (const auto it = balances.find(walletAddress); it != balances.end())
+        return it->second;
     return 0;
 }
 
@@ -74,6 +75,20 @@ double AccountModel::getBalance(const std::string &walletAddress) {
  */
 void AccountModel::updateBalance(const std::string &walletAddress, double amount) {
     std::lock_guard<std::mutex> guard(acMutex);
-    if (accountExists(walletAddress))
-        balances[walletAddress] += amount;
+    if (const auto it = balances.find(walletAddress); it != balances.end())
+        it->second += amount;
+}
+
+std::string AccountModel::getPublicKey(const std::string &walletAddress) {
+    std::lock_guard<std::mutex> guard(acMutex);
+    const auto it = addressToPublicKey.find(walletAddress);
+    return it == addressToPublicKey.end() ? std::string{} : it->second;
+}
+
+std::pair<std::string, std::string> AccountModel::lookupWalletKeys(const std::string &walletAddress) {
+    std::lock_guard<std::mutex> guard(acMutex);
+    const auto pub = addressToPublicKey.find(walletAddress);
+    const auto priv = addressToPrivateKey.find(walletAddress);
+    return {pub == addressToPublicKey.end() ? std::string{} : pub->second,
+            priv == addressToPrivateKey.end() ? std::string{} : priv->second};
 }

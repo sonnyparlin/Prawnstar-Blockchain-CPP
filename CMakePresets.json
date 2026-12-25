@@ -1,0 +1,35 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "dev",
+      "displayName": "Loopback development node and tests",
+      "generator": "Unix Makefiles",
+      "binaryDir": "${sourceDir}/build/dev",
+      "cacheVariables": {"CMAKE_BUILD_TYPE": "Debug", "PRAWNSTAR_BUILD_NODE": "ON", "BUILD_TESTING": "ON"}
+    },
+    {
+      "name": "core",
+      "displayName": "Core tests without HTTP/Boost",
+      "inherits": "dev",
+      "binaryDir": "${sourceDir}/build/core",
+      "cacheVariables": {"PRAWNSTAR_BUILD_NODE": "OFF"}
+    },
+    {
+      "name": "sanitizers",
+      "inherits": "core",
+      "binaryDir": "${sourceDir}/build/sanitizers",
+      "cacheVariables": {"PRAWNSTAR_ENABLE_SANITIZERS": "ON"}
+    }
+  ],
+  "buildPresets": [
+    {"name": "dev", "configurePreset": "dev"},
+    {"name": "core", "configurePreset": "core"},
+    {"name": "sanitizers", "configurePreset": "sanitizers"}
+  ],
+  "testPresets": [
+    {"name": "dev", "configurePreset": "dev", "output": {"outputOnFailure": true}},
+    {"name": "core", "configurePreset": "core", "output": {"outputOnFailure": true}},
+    {"name": "sanitizers", "configurePreset": "sanitizers", "output": {"outputOnFailure": true}}
+  ]
+}

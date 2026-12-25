@@ -8,3 +8,13 @@ lib/
 build/
 .vscode/
 *.o
+
+
+# Disposable devnet / sensitive keys
+*.pem
+*.key
+.prawnstar-devnet/
+.prawnstar-devnet-*/
+console.log
+__pycache__/
+*.pyc

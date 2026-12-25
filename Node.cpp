@@ -1,28 +1,44 @@
 #include "Node.hpp"
-#include "NodeApi.hpp"
-#include <crow.h>
+#include <memory>
+#include <stdexcept>
+#include <cmath>
 #include <thread>
 #include <ctime>
 
 Node* Node::node=nullptr;
 
 Node::Node(char **argv) {
-    p2p = new SocketCommunication(this);
-    blockchain = new Blockchain(this);
+    auto ownedP2p = std::make_unique<SocketCommunication>(this);
+    auto ownedBlockchain = std::make_unique<Blockchain>(this);
+    p2p = ownedP2p.get();
+    blockchain = ownedBlockchain.get();
+    const int port = utils::getPort(argv[2]);
+    if (port < 1) throw std::invalid_argument("Invalid development node port");
 
-    int port = utils::getPort(argv[2]);
-    if (port == 10001)
-        nodeWallet = new Wallet(this, "genesisNode.pem");
-    else if (port == 10002)
-        nodeWallet = new Wallet(this, "node2Wallet.pem");
-    else
-        nodeWallet = new Wallet(this);
-    
-    node2Wallet = new Wallet(this, "node2Wallet.pem");
-    exchangeWallet = new Wallet(this, "exchange.pem");
-    aliceWallet = new Wallet(this, "alice.pem");
-    bobWallet = new Wallet(this, "bob.pem");
-    proofOfStake = new ProofOfStake(this);
+    auto fixtureWallet = [this](const std::string &name) {
+        return std::make_unique<Wallet>(this, utils::devKeyPath(name).c_str());
+    };
+    auto ownedNodeWallet = port == 10001 ? fixtureWallet("genesisNode.pem") :
+                           port == 10002 ? fixtureWallet("node2Wallet.pem") :
+                                           std::make_unique<Wallet>(this);
+    auto ownedNode2 = fixtureWallet("node2Wallet.pem");
+    auto ownedExchange = fixtureWallet("exchange.pem");
+    auto ownedAlice = fixtureWallet("alice.pem");
+    auto ownedBob = fixtureWallet("bob.pem");
+    nodeWallet = ownedNodeWallet.get();
+    node2Wallet = ownedNode2.get();
+    exchangeWallet = ownedExchange.get();
+    aliceWallet = ownedAlice.get();
+    bobWallet = ownedBob.get();
+    auto ownedStake = std::make_unique<ProofOfStake>(this);
+    proofOfStake = ownedStake.release();
+    ownedP2p.release();
+    ownedBlockchain.release();
+    ownedNodeWallet.release();
+    ownedNode2.release();
+    ownedExchange.release();
+    ownedAlice.release();
+    ownedBob.release();
 }
 
 Node::~Node() {
@@ -34,6 +50,7 @@ Node::~Node() {
     delete node2Wallet;
     delete aliceWallet;
     delete bobWallet;
+    if (node == this) node = nullptr;
 }
 
 /*!
@@ -58,22 +75,6 @@ Node *Node::createNode(char **argv) {
  *
  * Start peer to peer server and api server
  */
-void Node::startServers(int argc, char **argv) {
-    p2p->startSocketCommunication(argc, argv);
-
-    if (argc == 5) {
-        std::string fourthArg = argv[4];
-        if (fourthArg != "node") {
-            std::cerr << "\n\tError: the last argument for a client server must be 'node'\n" << std::endl;
-            exit(1);
-        }
-    }
-
-    NodeApi api(this);
-    std::string po = std::string(argv[3]);
-    api.start(po);
-}
-
 /*!
  *
  * @return std::string
@@ -153,11 +154,21 @@ std::string Node::getConsoleLog() {
  */
 bool Node::handleTransaction (Transaction &transaction, bool broadcast ) {
     bool transactionCovered = false;
-    bool signatureValid = utils::verifySignature(utils::hash(transaction.payload()),
-                                                 transaction.signature,
-                                                 transaction.signatureLength,
-                                                 transaction.senderPublicKey);
-    if (!signatureValid)
+    // Temporary devnet admission rules; consensus must still validate every committed transaction.
+    if (!std::isfinite(transaction.amount) || transaction.amount <= 0 ||
+        transaction.id.empty() || transaction.receiverAddress.empty() ||
+        (transaction.type != "TRANSFER" && transaction.type != "STAKE" && transaction.type != "EXCHANGE") ||
+        (transaction.type == "STAKE" && transaction.senderAddress != transaction.receiverAddress) ||
+        (transaction.type == "EXCHANGE" && transaction.senderAddress != exchangeWallet->address))
+        return false;
+    try {
+        if (transaction.senderAddress != "pv1" + utils::generateAddress(transaction.senderPublicKey))
+            return false;
+    } catch (const std::exception&) {
+        return false;
+    }
+    if (!utils::verifySignature(utils::hash(transaction.payload()), transaction.signature,
+                                transaction.senderPublicKey))
         return false;
 
     bool transactionExists = blockchain->transactionPool.transactionExists(transaction);
@@ -203,7 +214,7 @@ bool Node::handleTransaction (Transaction &transaction, bool broadcast ) {
  */
 void Node::handleBlock (Block &block, bool broadcast) {
     Wallet forger(block.forgerAddress.c_str(), this);
-    std::string blockHash = block.hash;
+    if (block.hash != utils::hash(block.hashPayload())) return;
     bool blockCountValid = blockchain->blockCountValid(block);
 
     // Requesting node is not up-to-date, so let's give them the blocks they're missing.
@@ -216,7 +227,6 @@ void Node::handleBlock (Block &block, bool broadcast) {
     bool forgerValid = blockchain->forgerValid(block);
     bool signatureValid = utils::verifySignature(utils::hash(block.payload()),
                                                  block.signature,
-                                                 block.signatureLength,
                                                  forger.walletPublicKey);
     bool blockHasTransactions = blockchain->blockHasTransactions(block);
 
@@ -226,7 +236,7 @@ void Node::handleBlock (Block &block, bool broadcast) {
         blockchain->transactionPool.removeFromPool(block.transactions);
 
         if (broadcast) {
-            std::string msgType = "block";
+            std::string msgType = "BLOCK";
             std::string msgBody = block.toJson();
             Message message(msgType, msgBody);
             std::string msgJson = message.toJson();
@@ -274,7 +284,7 @@ void Node::handleBlockchainRequest(std::string requestingNode) const {
     std::vector<std::string> receivingNode = utils::split(requestingNode, ":");
     auto blockNumber = stol(receivingNode.at(2));
 
-    if (blockNumber > static_cast<int>(blockchain->blocks.size()))
+    if (blockNumber < 0 || blockNumber > static_cast<long>(blockchain->blocks.size()))
         return;
 
     std::cout << "\n\n\tReceived blockchain download request from "
@@ -304,64 +314,10 @@ void Node::handleBlockchainRequest(std::string requestingNode) const {
  * This is where we read and rebuild the blockchain or partial blockchain after requesting blocks
  * from the master server. How many blocks we ad is based on how many we requested.
  */
-void Node::handleBlockchain(const std::string &blockchainString) const {
-    std::lock_guard<std::mutex> guard(blockchain->blockchainMutex);
-    if (blockchainString.empty())
-        return;
-
-    nlohmann::json j;
-    try {
-        j = nlohmann::json::parse(blockchainString);
-    } catch(std::exception &e) {
-        std::cout << "handleBlockchain() " << blockchainString << std::endl;
-        std::cerr << e.what() << std::endl;
-    }
-    auto localBlockCount = (int)blockchain->blocks[blockchain->blocks.size()-1].blockCount;
-    auto receivedBlockCount = (int)j["blocks"].size();
-
-    std::cout << "localBlockCount: " << localBlockCount << std::endl;
-    std::cout << "receivedBlockCount: " << receivedBlockCount << std::endl;
-
-    if (receivedBlockCount != localBlockCount) {
-        std::cout << "importing blocks" << std::endl;
-
-        int blockNumber {0};
-        std::vector<Block> localBlockchainCopy = blockchain->blocks;
-        for (auto& element : j["blocks"]) {
-            blockNumber++;
-            Block b;
-            b.blockCount = element["blockCount"];
-            b.forgerAddress = element["forgerAddress"];
-            b.hash = element["hash"];
-            b.lastHash = element["lastHash"];
-            b.signature = element["signature"];
-            b.timestamp = element["timestamp"];
-            std::vector<Transaction> transactions;
-            for (auto& itx : element["transactions"]) {
-                Transaction t;
-                t.id = itx["id"];
-                t.amount = itx["amount"];
-                t.receiverAddress = itx["receiverAddress"];
-                t.senderAddress = itx["senderAddress"];
-                t.senderPublicKey = blockchain->accountModel.addressToPublicKey[t.senderAddress];
-                t.signature = itx["signature"];
-                t.timestamp = itx["timestamp"];
-                t.type = itx["type"];
-                transactions.push_back(t);
-
-                if (t.type == "STAKE") {
-                    blockchain->accountModel.updateBalance(t.senderAddress, -t.amount);
-                    proofOfStake->update(t.senderPublicKey, t.amount);
-                } else {
-                    blockchain->accountModel.updateBalance(t.senderAddress, -t.amount);
-                    blockchain->accountModel.updateBalance(t.receiverAddress, t.amount);
-                }
-            }
-            b.transactions = transactions;
-            localBlockchainCopy.push_back(b);
-        }
-        blockchain->blocks = localBlockchainCopy;
-    }
+void Node::handleBlockchain(const std::string &) const {
+    // Intentionally disabled for the foundation branch. Historical records must
+    // not directly mutate the ledger before a verified replay path exists.
+    std::cerr << "Development chain import is disabled pending validated synchronization" << std::endl;
 }
 
 /*!
@@ -455,7 +411,7 @@ void Node::forge() {
     } else {
         log(timeStr);
         log("i am not the next forger");
-        std::string address = utils::generateAddress(forger);
+        std::string address = "pv1" + utils::generateAddress(forger);
         blockchain->accountModel.addAccount(address, forger);
     }
 }

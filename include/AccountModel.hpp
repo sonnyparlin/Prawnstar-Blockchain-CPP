@@ -5,6 +5,7 @@
 #include <unordered_map>
 #include <mutex>
 #include <algorithm>
+#include <utility>
 
 /*!
  * Account Model class, used for holding account information about users.
@@ -22,11 +23,15 @@ public:
     double getBalance(const std::string &walletAddress);
     void updateBalance(const std::string &walletAddress, double amount);
 
+    std::string getPublicKey(const std::string &walletAddress);
+
+private:
+    friend class Wallet;
+    std::pair<std::string, std::string> lookupWalletKeys(const std::string&);
     std::unordered_map<std::string, double> balances {}; /*!< address to balances map */
     std::unordered_map<std::string, std::string> addressToPublicKey {}; /*!< address to Public Key map*/
     std::unordered_map<std::string, std::string> addressToPrivateKey {}; /*!< address to private key map*/
 
-private:
     std::mutex acMutex {}; /*!< mutex for locking shared data */
     std::vector<std::string> accounts {}; /*!< list of accounts */
 };

@@ -1,50 +1,38 @@
-#ifndef _P2PUTILS_H_
-#define _P2PUTILS_H_
-#include <cstdio>
-#include <unistd.h>
-#ifndef _WIN32
+#pragma once
+
+#include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
-#include <arpa/inet.h>
-#else
-#include <Ws2tcpip.h>
-#include <Winsock2.h>
-#endif
-#include <pthread.h>
-#include <string>
-#include <cstdlib>
-#include <cerrno>
-#include <iostream>
-#include <cstring>
-#include <climits>
-#include <thread>
-#include <sstream>
-#include <unordered_map>
-#include <future>
-#include <nlohmann/json.hpp>
+#include <unistd.h>
 
-/*!
- * P2P for random functions related to the peer to peer network.
- */
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+
 namespace P2P {
+    // Until the consensus and signed state transition are complete, this development
+    // transport is intentionally restricted to IPv4 loopback.
+    constexpr std::size_t MESSAGELENGTH = 20;
+    constexpr std::size_t MAX_MESSAGE_SIZE = 1024 * 1024;
+    struct Server {
+        sockaddr_in address{};
+        int port{};
+        socklen_t address_length{};
+        std::string id{};
+        int socket{-1};
+    };
+
     bool isValidIpAddress(const std::string&);
+    bool isDevEndpoint(const std::string&, int) noexcept;
     int createSocket();
-    bool bindAndListen(int server, struct sockaddr_in address, int PORT);
-    int setOutgoingNodeConnection(const std::string &ipaddress, int port);
-    const int MESSAGELENGTH = 20; /*!< Our predetermined message length for discovery messages */
+    bool bindAndListen(int server, sockaddr_in address, int port);
+    int setOutgoingNodeConnection(const std::string& ipaddress, int port);
     void handleError(const std::string&);
     bool Close(int);
-    const char* Recv(int);
-    struct Server createP2PServer(const char* portStr);
-    int Accept(P2P::Server);
-
-    struct Server {
-        struct sockaddr_in address{};
-        int port{};
-        int address_length{};
-        std::string id{};
-        int socket{};
-    };
+    std::optional<std::string> Recv(int);
+    bool Send(int, std::string_view);
+    Server createP2PServer(const char*);
+    int Accept(Server);
 }
-
-#endif // _P2PUTILS_H_

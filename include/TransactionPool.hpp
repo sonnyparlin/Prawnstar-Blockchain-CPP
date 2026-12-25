@@ -3,7 +3,6 @@
 #include <vector>
 #include <string>
 #include "Transaction.hpp"
-#include <crow.h>
 #include <mutex>
 #include <thread>
 #include <nlohmann/json.hpp>

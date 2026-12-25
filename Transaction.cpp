@@ -71,7 +71,9 @@ std::string Transaction::toJson() const {
 std::string Transaction::payload() {
     nlohmann::json j;
     
+    j["domain"] = "prawnstar-devnet-transaction-v1";
     j["senderAddress"] = senderAddress;
+    j["senderPublicKey"] = senderPublicKey;
     j["receiverAddress"] = receiverAddress;
     j["amount"] = amount;
     j["type"] = type;
